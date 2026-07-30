@@ -5,7 +5,8 @@ original `crello_images` tree.
 
 The render is driven by the JSON, not by crello: for every text element the geometry (left/top/
 width/height), font and font size come from the curated annotation, so the image shows exactly what
-the annotation describes. Non-text elements keep crello's own geometry and rasters.
+the annotation describes. Non-text elements keep crello's rasters, and its geometry unless the annotation moved
+them.
 
 Wrap-to-fit is forced on (`OPENCOLE_WRAP_TEXT=1` is set in-process if absent) because the curated
 boxes were measured under it -- rendering without it would put the text on different lines.
@@ -97,7 +98,7 @@ def main():
     data = data[max(0, args.start):stop]
     os.makedirs(args.out, exist_ok=True)
 
-    n_done = n_skip = n_miss = n_reordered = 0
+    n_done = n_skip = n_miss = n_reordered = n_moved = 0
     for entry in tqdm(data, desc=f"{args.split}[{args.start}:{stop}]"):
         did = entry["id"].split("__")[0]
         if only is not None and did not in only:
@@ -128,6 +129,16 @@ def main():
                 continue
             tn = type_feat.int2str(ex["type"][ci]) if isinstance(ex["type"][ci], int) else ex["type"][ci]
             if tn != text_name:
+                # The reviewer can move a non-text element too (an image covering a headline). Take
+                # the annotation only where it actually disagrees with crello: an unmoved element
+                # matches crello's rounded geometry exactly, so leaving it on crello's float values
+                # keeps every unedited render bit-for-bit what it was.
+                o = gp.get(i)
+                if o and ("left" in o and "top" in o) and (
+                        o["left"] != round(ex["left"][ci] * W) or o["top"] != round(ex["top"][ci] * H)):
+                    left[ci] = o["left"] / W
+                    top[ci] = o["top"] / H
+                    n_moved += 1
                 continue
             if i < len(rt):
                 text[ci] = rt[i]
@@ -174,7 +185,7 @@ def main():
         n_done += 1
 
     print(f"rendered {n_done}, skipped {n_skip} (already present), missing {n_miss}, "
-          f"restacked {n_reordered} -> {args.out}")
+          f"restacked {n_reordered}, moved images {n_moved} -> {args.out}")
 
 
 if __name__ == "__main__":

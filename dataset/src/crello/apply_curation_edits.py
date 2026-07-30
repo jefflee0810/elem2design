@@ -1,13 +1,16 @@
 """Apply the reviewer's edits from serve_curation_editor.py into the multi-turn json.
 
-Handles the two edits that change the DATA (text and font/size). Position edits (dx/dy) are NOT
-written here on purpose: they change where the glyphs land, so they belong to the ink measurement --
-pass the same edits file to `compute_ink_pass.py --edits`, and the re-measured tight bboxes already
-carry the move. Writing them in both places would double-count.
+Handles the edits that change the DATA (text, font/size, stacking order). Position edits on TEXT
+elements (dx/dy) are NOT written here on purpose: they change where the glyphs land, so they belong
+to the ink measurement -- pass the same edits file to `build_final_boxes.py --edits`, and the
+re-measured boxes already carry the move. Writing them in both places would double-count. A non-text
+element has no ink pass (its box IS its rect), so its dx/dy is applied here.
 
-    curation_edits.jsonl        {"split","id","elem","text"?,"font"?,"font_size"?,"dx"?,"dy"?}
+    curation_edits.jsonl   {"split","id","elem","text"?,"font"?,"font_size"?,"dx"?,"dy"?,"order"?}
       -> render_text[elem]                       (text)
       -> the gpt turn's "font" / "font_size"     (font, font_size)
+      -> the gpt turn's "left" / "top"           (dx/dy, non-text elements only)
+      -> the gpt turn's "order", on every element (stacking; `ele_*.png` names are untouched)
       -> human-turn text mentions                (text, so the prompt matches what is rendered)
 
 Then:
@@ -126,6 +129,14 @@ def main():
                     o = {"index": idx, "order": pos[idx], **rest}
                     hit = True
                 r = edits.get((did, idx))
+                if r and "font" not in o and (r.get("dx") or r.get("dy")):
+                    # Non-text elements are the one case where dx/dy is written here. For text it is
+                    # deliberately left to the ink measurement in build_final_boxes.py, but an image
+                    # has no ink pass -- its box IS its rect, so the move is just a shift.
+                    o["left"] = round(o.get("left", 0) + float(r.get("dx") or 0))
+                    o["top"] = round(o.get("top", 0) + float(r.get("dy") or 0))
+                    stats["moved_image"] += 1
+                    hit = True
                 if r and "font" in o:              # font/size edits are text elements only
                     if r.get("font") and r["font"] != o.get("font"):
                         o["font"] = r["font"]
@@ -160,6 +171,7 @@ def main():
         print(f"wrote {out}  ({len(data)} entries)")
         print(f"  text={stats['text']}  font={stats['font']}  font_size={stats['font_size']}"
               f"  order={stats['order']} (skipped {stats['order_skipped']} designs)"
+              f"  moved_image={stats['moved_image']}"
               f"  | dx/dy on {moved} elements -> pass --edits to compute_ink_pass.py")
 
 

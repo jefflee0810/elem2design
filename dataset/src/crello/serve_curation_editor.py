@@ -512,14 +512,19 @@ class Ctx:
                 # is often the better fix than pushing the text up.
                 if not show_all:
                     continue
+                sv = self.edits.get((split, did, i), {})
+                W_, H_ = self.helper.get_canvas_size(ex)
                 out.append({
-                    "flagged": False, "kind": tn, "ink": None,
-                    "canvas": list(self.helper.get_canvas_size(ex)),
+                    "flagged": False, "kind": tn,
+                    # an image is drawn into exactly its rect, so that rect is its extent
+                    "ink": [round(ex["left"][ci] * W_), round(ex["top"][ci] * H_),
+                            round(ex["width"][ci] * W_), round(ex["height"][ci] * H_)],
+                    "canvas": [W_, H_],
                     "elem": i, "text": "", "font": None, "font_size": None,
-                    "dx": 0, "dy": 0, "nowrap": False,
+                    "dx": sv.get("dx", 0), "dy": sv.get("dy", 0), "nowrap": False,
                     "orig_text": "", "orig_font": None, "orig_font_size": None,
                     "order": eff.get(ci, ci), "shown_order": eff.get(ci, ci),
-                    "saved_order": (self.edits.get((split, did, i), {})).get("order"),
+                    "saved_order": sv.get("order"),
                     "n_elements": n_all, "suggest": [], "current_iou": None,
                 })
                 continue
@@ -647,8 +652,12 @@ function renderForm(){
   document.getElementById('els').innerHTML=els.map((e,k)=>!isText(e)?`
    <div class="el ${k===sel?'sel':''}" onclick="selectEl(${k})">
      <b>element ${e.elem}</b> <span class="tag">${esc(e.kind)}</span>
-     <span class="muted">텍스트가 아니므로 order 만 바꿀 수 있습니다</span>
-     <div class="row">${orderBox(e,k)}</div>
+     <span class="muted selmark">${k===sel?'(선택됨 — 드래그 대상)':''}</span>
+     <div class="row">
+       <div><label>dx</label><input id="x${k}" value="${e.dx}" oninput="mark(${k})"></div>
+       <div><label>dy</label><input id="y${k}" value="${e.dy}" oninput="mark(${k})"></div>
+       ${orderBox(e,k)}
+     </div>
    </div>`:`
    <div class="el ${k===sel?'sel':''}" onclick="selectEl(${k})">
      <b>element ${e.elem}</b>${e.flagged===false?'':' <span class="tag" style="background:#642">검수대상</span>'}
@@ -688,13 +697,13 @@ function wrapOn(){ return document.getElementById('wrap').checked?1:0; }
 function collect(){
   const ov={};
   els.forEach((e,k)=>{
-    const o={order:document.getElementById('o'+k).value};
+    const o={order:document.getElementById('o'+k).value,
+             dx:parseFloat(document.getElementById('x'+k).value)||0,
+             dy:parseFloat(document.getElementById('y'+k).value)||0};
     if(isText(e)){
       o.text=document.getElementById('t'+k).value;
       o.font=document.getElementById('f'+k).value;
       o.font_size=document.getElementById('s'+k).value;
-      o.dx=parseFloat(document.getElementById('x'+k).value)||0;
-      o.dy=parseFloat(document.getElementById('y'+k).value)||0;
       o.nowrap=document.getElementById('w'+k).checked;
     }
     ov[e.elem]=o;
@@ -778,7 +787,9 @@ async function save(advance=true){        // 이동 전에도 자동 호출된�
       order:document.getElementById('o'+k).value,
       shown_order:e.shown_order, saved_order:e.saved_order,
       nowrap:document.getElementById('w'+k).checked}):({elem:e.elem,
-      orig_text:'', text:'',                       // 이미지: order 외에는 편집 항목이 없다
+      orig_text:'', text:'',                       // 이미지: 텍스트/폰트 항목이 없다
+      dx:parseFloat(document.getElementById('x'+k).value)||0,
+      dy:parseFloat(document.getElementById('y'+k).value)||0,
       order:document.getElementById('o'+k).value,
       shown_order:e.shown_order, saved_order:e.saved_order}))})});
   try{
