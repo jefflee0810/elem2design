@@ -45,7 +45,8 @@ except ImportError:
 PANEL = 300
 PAD = 10
 ROWS = 5
-LABELS = ("PREVIEW", "CURRENT", "TEXT ONLY (빨강 = 가려진 잉크)")
+# only DejaVu/Lato are installed here, so every label has to stay ASCII
+LABELS = ("PREVIEW  (crello)", "CURRENT  (ours)", "TEXT ONLY  red = hidden ink")
 
 
 def _font(size=13):
@@ -157,8 +158,8 @@ def main():
             occ = ", ".join(f"{o['type'].replace('Element','')}#{o['crello']} {o['hidden']:.0%}"
                             for o in r["occluders"]) or "-"
             lines = [f"[{s:03d}:{k}]  {did}", f"{split}  elem {r['elem']} (crello {ci})",
-                     f"가려짐 {r['hidden']:.0%}   흐려짐 {r.get('dimmed',0):.0%}",
-                     f"가리는 것: {occ}", "", "text:"]
+                     f"HIDDEN {r['hidden']:.0%}    dimmed {r.get('dimmed',0):.0%}",
+                     f"covered by: {occ}", "", "text:"]
             t = (r["text"] or "").replace("\n", " / ")
             lines += [t[i:i + 44] for i in range(0, min(len(t), 176), 44)]
             for li, ln in enumerate(lines):
