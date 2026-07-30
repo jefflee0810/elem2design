@@ -76,6 +76,21 @@ def canvas_size(first_human):
     return (int(w.group(1)), int(h.group(1))) if w and h else (None, None)
 
 
+def resolve_order(n, targets):
+    """Draw order as a list of original indices, after moving `targets` ({index: position}).
+
+    Stacking is a permutation, so giving one element a new position has to push the others aside --
+    remove-and-reinsert, the way a layers panel behaves. Applied in index order so the result does
+    not depend on which edit the reviewer made first.
+    """
+    seq = list(range(n))
+    for ci in sorted(targets):
+        if ci in seq:
+            seq.remove(ci)
+            seq.insert(max(0, min(len(seq), targets[ci])), ci)
+    return seq
+
+
 def gpt_elements(entry):
     """Text elements as the annotation states them -- the font and size the renderer will use."""
     out = {}
@@ -367,6 +382,23 @@ class Ctx:
                                              bool(ex["capitalize"][ci]))
         ex = dict(ex)
         ex.update(text=text, font=font, font_size=size, left=left, top=top)
+
+        targets = {}
+        for k, o in (ov or {}).items():
+            ci = cm.get(int(k))
+            if ci is None or o.get("order") in (None, ""):
+                continue
+            try:
+                targets[ci] = int(float(o["order"]))
+            except (TypeError, ValueError):
+                continue
+        seq = resolve_order(ex["length"], targets)
+        if seq != list(range(ex["length"])):
+            n = ex["length"]
+            ex = {k: ([v[i] for i in seq] if isinstance(v, list) and len(v) == n else v)
+                  for k, v in ex.items()}
+            pos = {old: new for new, old in enumerate(seq)}
+            cm = {i: pos[c] for i, c in cm.items() if c in pos}
         return ex, W, H, cm
 
     def tight_box(self, ex, ci):
@@ -454,6 +486,18 @@ class Ctx:
         cm = crello_index_map(entry)
         flagged = set(next(t for t in self.tasks
                            if t["id"] == did and t["split"] == split)["elems"])
+        # `order` is the crello index -- the draw order `ele_<n>.png` is numbered by. Show the
+        # position the element actually renders at, i.e. after every saved move on this design, so
+        # the number in the form always matches the picture.
+        n_all = ex["length"]
+        targets = {}
+        for (s, d, i), r in self.edits.items():
+            if s == split and d == did and r.get("order") is not None:
+                c = cm.get(i)
+                if c is not None:
+                    targets[c] = int(r["order"])
+        eff = {old: new for new, old in enumerate(resolve_order(n_all, targets))}
+
         # showing only the flagged elements means a neighbour that is in the way cannot be touched,
         # so `all=1` opens every text element of the design (flagged ones keep their badge)
         out = []
@@ -479,6 +523,10 @@ class Ctx:
                 "font_size": saved.get("font_size", round(float(ex["font_size"][ci]), 1)),
                 "dx": saved.get("dx", 0), "dy": saved.get("dy", 0),
                 "nowrap": bool(saved.get("nowrap")),
+                "order": eff.get(ci, ci),
+                "shown_order": eff.get(ci, ci),
+                "saved_order": saved.get("order"),
+                "n_elements": n_all,
                 "orig_text": entry["render_text"][i],
                 # 표시는 반올림하지만 "바뀌었는지"는 반드시 원본과 비교해야 한다
                 "orig_font": (self.fam.int2str(ex["font"][ci])
@@ -592,6 +640,9 @@ function renderForm(){
        <div><label>크기</label><input id="s${k}" value="${e.font_size}" oninput="mark(${k})"></div>
        <div><label>dx</label><input id="x${k}" value="${e.dx}" oninput="mark(${k})"></div>
        <div><label>dy</label><input id="y${k}" value="${e.dy}" oninput="mark(${k})"></div>
+       <div><label title="ele_*.png 의 * = 그리는 순서. 클수록 위">order 0-${e.n_elements-1}</label>
+         <input id="o${k}" value="${e.order}" oninput="mark(${k})"
+                style="${e.saved_order!=null?'border-color:#fb5':''}"></div>
      </div>
    </div>`).join('');
 }
@@ -618,6 +669,7 @@ function collect(){
                 font_size:document.getElementById('s'+k).value,
                 dx:parseFloat(document.getElementById('x'+k).value)||0,
                 dy:parseFloat(document.getElementById('y'+k).value)||0,
+                order:document.getElementById('o'+k).value,
                 nowrap:document.getElementById('w'+k).checked};
   });
   return ov;
@@ -696,6 +748,8 @@ async function save(advance=true){        // 이동 전에도 자동 호출된�
       font_size:document.getElementById('s'+k).value,
       dx:parseFloat(document.getElementById('x'+k).value)||0,
       dy:parseFloat(document.getElementById('y'+k).value)||0,
+      order:document.getElementById('o'+k).value,
+      shown_order:e.shown_order, saved_order:e.saved_order,
       nowrap:document.getElementById('w'+k).checked}))})});
   try{
     const j=await res.json();
@@ -816,6 +870,15 @@ def make_handler(ctx):
                     row["dy"] = float(e["dy"])
                 if e.get("nowrap"):
                     row["nowrap"] = True           # 이 요소는 wrap 하지 말고 넘치게 렌더한다
+                if e.get("order") not in (None, ""):
+                    # the form shows the EFFECTIVE position, which moves when a sibling is moved, so
+                    # "changed" means "differs from what was shown" -- and an untouched field must
+                    # still keep an order already on file rather than silently dropping it
+                    v = int(float(e["order"]))
+                    if v != int(e.get("shown_order", v)):
+                        row["order"] = v
+                    elif e.get("saved_order") is not None:
+                        row["order"] = int(e["saved_order"])
                 # only keep rows that actually change something
                 if len(row) > 3:
                     ctx.edits[key] = row
