@@ -507,13 +507,28 @@ class Ctx:
                 continue
             tn = self.type_feat.int2str(ex["type"][ci]) if isinstance(ex["type"][ci], int) else ex["type"][ci]
             if tn != self.text_name:
+                # Image/svg elements carry no text to edit, but they are what usually hides a text
+                # element, so they are listed for their `order` alone -- restacking the cover down
+                # is often the better fix than pushing the text up.
+                if not show_all:
+                    continue
+                out.append({
+                    "flagged": False, "kind": tn, "ink": None,
+                    "canvas": list(self.helper.get_canvas_size(ex)),
+                    "elem": i, "text": "", "font": None, "font_size": None,
+                    "dx": 0, "dy": 0, "nowrap": False,
+                    "orig_text": "", "orig_font": None, "orig_font_size": None,
+                    "order": eff.get(ci, ci), "shown_order": eff.get(ci, ci),
+                    "saved_order": (self.edits.get((split, did, i), {})).get("order"),
+                    "n_elements": n_all, "suggest": [], "current_iou": None,
+                })
                 continue
             if show_all and not (entry["render_text"][i] or "").strip():
                 continue
             saved = self.edits.get((split, did, i), {})
             bb = self.tight_box(override_text(ex, entry), ci)
             out.append({
-                "flagged": i in flagged,
+                "flagged": i in flagged, "kind": tn,
                 "ink": ([bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]] if bb else None),
                 "canvas": list(self.helper.get_canvas_size(ex)),
                 "elem": i,
@@ -572,7 +587,7 @@ PAGE = """<!doctype html><meta charset="utf-8"><title>curation editor</title>
              onkeydown="if(event.key==='Enter'){jumpTo()}" onchange="jumpTo()">
       <span id="pos" class="muted"></span></div>
  <label style="display:inline;color:#9a9"><input type="checkbox" id="showall" style="width:auto"
-    onchange="save(false).then(()=>load(cur))"> 이 디자인의 모든 텍스트 요소 보기</label>
+    onchange="save(false).then(()=>load(cur))"> 이 디자인의 모든 요소 보기 (이미지 포함)</label>
  <label style="display:inline;color:#9a9;margin-left:10px"><input type="checkbox" id="wrap" checked
     style="width:auto" onchange="refresh()"> wrap-to-fit (박스 너비 자동 줄바꿈)</label>
  <h3 id="title"></h3>
@@ -622,8 +637,19 @@ function selectEl(k){                      // 클래스만 바꾼다: 재생성�
   });
   if(changed) refresh();                   // 선택이 바뀌면 컷아웃도 다시 받는다
 }
+function isText(e){ return e.kind===undefined || e.kind==='textElement'; }
+function orderBox(e,k){                  // 이미지 요소는 order 만 편집 대상이다
+  return `<div><label title="ele_*.png 의 * = 그리는 순서. 클수록 위">order 0-${e.n_elements-1}</label>
+      <input id="o${k}" value="${e.order}" oninput="mark(${k})"
+             style="${e.saved_order!=null?'border-color:#fb5':''}"></div>`;
+}
 function renderForm(){
-  document.getElementById('els').innerHTML=els.map((e,k)=>`
+  document.getElementById('els').innerHTML=els.map((e,k)=>!isText(e)?`
+   <div class="el ${k===sel?'sel':''}" onclick="selectEl(${k})">
+     <b>element ${e.elem}</b> <span class="tag">${esc(e.kind)}</span>
+     <span class="muted">텍스트가 아니므로 order 만 바꿀 수 있습니다</span>
+     <div class="row">${orderBox(e,k)}</div>
+   </div>`:`
    <div class="el ${k===sel?'sel':''}" onclick="selectEl(${k})">
      <b>element ${e.elem}</b>${e.flagged===false?'':' <span class="tag" style="background:#642">검수대상</span>'}
      <label style="display:inline;float:right;color:#fb5"><input type="checkbox" id="w${k}"
@@ -640,9 +666,7 @@ function renderForm(){
        <div><label>크기</label><input id="s${k}" value="${e.font_size}" oninput="mark(${k})"></div>
        <div><label>dx</label><input id="x${k}" value="${e.dx}" oninput="mark(${k})"></div>
        <div><label>dy</label><input id="y${k}" value="${e.dy}" oninput="mark(${k})"></div>
-       <div><label title="ele_*.png 의 * = 그리는 순서. 클수록 위">order 0-${e.n_elements-1}</label>
-         <input id="o${k}" value="${e.order}" oninput="mark(${k})"
-                style="${e.saved_order!=null?'border-color:#fb5':''}"></div>
+       ${orderBox(e,k)}
      </div>
    </div>`).join('');
 }
@@ -654,8 +678,8 @@ function offscreen(e,dx,dy){            // 이동 후 잉크가 캔버스를 벗
   return Math.round(out);
 }
 function warn(){
-  const bad=els.map((e,k)=>[k,offscreen(e,parseFloat(document.getElementById('x'+k).value)||0,
-                                          parseFloat(document.getElementById('y'+k).value)||0)])
+  const num=(id)=>{ const n=document.getElementById(id); return n?parseFloat(n.value)||0:0; };
+  const bad=els.map((e,k)=>[k,offscreen(e,num('x'+k),num('y'+k))])   // 이미지 요소엔 dx/dy 칸이 없다
                .filter(r=>r[1]>0);
   document.getElementById('warn').innerHTML = bad.length
     ? bad.map(r=>`⚠ element ${els[r[0]].elem} 가 캔버스 밖으로 ${r[1]}px 나갔습니다`).join('<br>') : '';
@@ -664,13 +688,16 @@ function wrapOn(){ return document.getElementById('wrap').checked?1:0; }
 function collect(){
   const ov={};
   els.forEach((e,k)=>{
-    ov[e.elem]={text:document.getElementById('t'+k).value,
-                font:document.getElementById('f'+k).value,
-                font_size:document.getElementById('s'+k).value,
-                dx:parseFloat(document.getElementById('x'+k).value)||0,
-                dy:parseFloat(document.getElementById('y'+k).value)||0,
-                order:document.getElementById('o'+k).value,
-                nowrap:document.getElementById('w'+k).checked};
+    const o={order:document.getElementById('o'+k).value};
+    if(isText(e)){
+      o.text=document.getElementById('t'+k).value;
+      o.font=document.getElementById('f'+k).value;
+      o.font_size=document.getElementById('s'+k).value;
+      o.dx=parseFloat(document.getElementById('x'+k).value)||0;
+      o.dy=parseFloat(document.getElementById('y'+k).value)||0;
+      o.nowrap=document.getElementById('w'+k).checked;
+    }
+    ov[e.elem]=o;
   });
   return ov;
 }
@@ -742,7 +769,7 @@ async function save(advance=true){        // 이동 전에도 자동 호출된�
   if(!els.length || loading || !elsOwner) return;   // 로딩 중이면 저장하지 않는다
   const t=elsOwner;                       // tasks[cur] 이 아니라 폼이 실제로 담고 있는 디자인
   const res = await fetch('/api/save',{method:'POST',body:JSON.stringify(
-    {split:t.split,id:t.id,elems:els.map((e,k)=>({elem:e.elem,orig_text:e.orig_text,
+    {split:t.split,id:t.id,elems:els.map((e,k)=>isText(e)?({elem:e.elem,orig_text:e.orig_text,
       orig_font:e.orig_font,orig_font_size:e.orig_font_size,
       text:document.getElementById('t'+k).value,font:document.getElementById('f'+k).value,
       font_size:document.getElementById('s'+k).value,
@@ -750,7 +777,10 @@ async function save(advance=true){        // 이동 전에도 자동 호출된�
       dy:parseFloat(document.getElementById('y'+k).value)||0,
       order:document.getElementById('o'+k).value,
       shown_order:e.shown_order, saved_order:e.saved_order,
-      nowrap:document.getElementById('w'+k).checked}))})});
+      nowrap:document.getElementById('w'+k).checked}):({elem:e.elem,
+      orig_text:'', text:'',                       // 이미지: order 외에는 편집 항목이 없다
+      order:document.getElementById('o'+k).value,
+      shown_order:e.shown_order, saved_order:e.saved_order}))})});
   try{
     const j=await res.json();
     const n=(j.saved||[]).length;
