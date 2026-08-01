@@ -3,7 +3,11 @@
 이 repo가 쓰는 **opencole 렌더러의 동작·한계·설정 플래그**를 정리한 문서. 레이아웃 좌표가 실제 픽셀로
 어떻게 변환되는지, crello 원본(`preview`)과 어디서 달라지는지, 어떤 상황에 어떤 플래그를 켜야 하는지를 다룬다.
 
+> **변경분 요약과 사용법만 필요하면 → [`RENDERER_CHANGES.md`](RENDERER_CHANGES.md).**
+> 이 문서는 배경 조사(동작 분석·기각된 가설·갭 표)를 담는다.
+
 관련 문서 (중복 없이 링크):
+- **upstream 대비 변경 3개 + 프로파일 선택 → [`RENDERER_CHANGES.md`](RENDERER_CHANGES.md)**
 - tight bbox를 좌표로 쓸 때의 ink-anchor 렌더링 → [`TIGHT_BBOX_INK_ANCHOR.md`](TIGHT_BBOX_INK_ANCHOR.md)
 - word-wrap 갭 조사/적용 범위 → [`dataset/dataset/curation/word_wrap_analysis.md`](dataset/dataset/curation/word_wrap_analysis.md)
 - 텍스트 겹침 분석 → [`dataset/dataset/curation/overlap_analysis.md`](dataset/dataset/curation/overlap_analysis.md)
