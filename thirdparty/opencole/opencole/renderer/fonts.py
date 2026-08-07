@@ -27,6 +27,22 @@ FONT_WEIGHTS = {
 
 FONT_STYLES = {"regular", "bold", "italic", "bolditalic"}
 
+# Families absent from opencole's font set -> nearest available family (found while curating crello;
+# without this they hit the generic Montserrat fallback).
+#
+# OFF BY DEFAULT on purpose: checkpoints trained before this mapping saw these families rendered as
+# Montserrat, so enabling it silently would make inference renders disagree with training (affects
+# 62 / 2375 crello test designs, 196 / 19095 train). Opt in with OPENCOLE_EXTRA_FONTS=1 when you want
+# rendering faithful to crello (dataset curation, tight-bbox extraction, analysis).
+EXTRA_FONT_MAP = {
+    "Superclarendon": "Roboto Slab",    # Clarendon slab serif
+    "Breathe": "Permanent Marker",      # bold hand-painted brush
+    "Breathe Press": "Permanent Marker",
+    "Knewave": "Bangers",               # bold brush/graffiti display
+    "Knewave Outline": "Bungee Outline",
+}
+EXTRA_FONT_MAP_ENABLED = os.environ.get("OPENCOLE_EXTRA_FONTS", "").strip().lower() in {"1", "true", "yes", "on"}
+
 
 class FontManager(object):
     """Font face manager.
@@ -173,6 +189,8 @@ def normalize_family(name: str) -> str:
         "Dukomdesign Constantine": "Montserrat",
         "Sunday": "Montserrat",
     }
+    if EXTRA_FONT_MAP_ENABLED:
+        return EXTRA_FONT_MAP.get(name, FONT_MAP.get(name, name))
     return FONT_MAP.get(name, name)
 
 

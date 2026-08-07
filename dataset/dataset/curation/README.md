@@ -3,6 +3,9 @@
 목표: crello 원본 어노테이션을 **텍스트가 제대로 배치되고 bbox가 잉크에 딱 맞는** 학습 데이터로 다듬는다.
 대상은 **text ↔ text 문제만** — 텍스트가 이미지/배경 위에 놓이는 건 정상 디자인이라 손대지 않는다.
 
+> **적용한 규칙(무엇을 정답으로 보았는가) → [`CURATION_RULES.md`](../../../CURATION_RULES.md).**
+> 이 문서는 실행 순서와 산출물 현황을 다룬다.
+
 > 실행 전 반드시 `source setup_env.sh curation` (폰트 매핑 플래그가 켜져야 재현됨 → [`RENDERER.md`](../../../RENDERER.md))
 
 ```

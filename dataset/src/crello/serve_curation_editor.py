@@ -35,19 +35,29 @@ import urllib.parse
 from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+# Wrapping is left to the RENDERER, exactly as render_revised_images.py does it. The editor used to
+# pre-wrap in python to honour the per-element `nowrap`, but that is no longer needed: a `nowrap`
+# element gets a curated box wide enough that wrapping is a no-op, so the same global flag produces
+# the right thing for both. Doing it any other way reintroduces the divergence this is meant to fix
+# (the renderer skips wrapping when a per-character map is not uniform, python did not).
+os.environ.setdefault("OPENCOLE_WRAP_TEXT", "1")
+
 import numpy as np
 from PIL import Image, ImageDraw
 
 import datasets as ds
 from layoutlib.hfds import hfds_factory, hfds_helper_factory
 from opencole.renderer.renderer import ExampleRenderer
+from opencole.renderer.auto_line import wrap_to_box
 
 try:
+    from crello.build_final_boxes import compute_box
     from crello.extract_tight_bbox import override_text, render_rgb
     from crello.ink_anchor import _single_element
     from crello.make_bbox_editor import cutout
     from crello.finalize_render_text import Wrapper
 except ImportError:
+    from build_final_boxes import compute_box
     from extract_tight_bbox import override_text, render_rgb
     from ink_anchor import _single_element
     from make_bbox_editor import cutout
@@ -135,6 +145,7 @@ class Ctx:
                     r = json.loads(line)
                     self.suggest[(r["split"], r["id"], int(r["elem"]))] = r
         self.suspect_why = {}
+        self._box_cache = {}
         self.tasks = self._build_tasks()
         self.edits = self._load_edits()
         print(f"{len(self.tasks)} designs queued, {len(self.edits)} saved edits, "
@@ -331,6 +342,7 @@ class Ctx:
         ex = override_text(ex, entry)
         W, H = self.helper.get_canvas_size(ex)
         cm = crello_index_map(entry)
+        ann = gpt_elements(entry)
         # The form only carries the elements it is showing, so an override map built from it alone
         # drops the saved edits of every other element -- the preview then depended on the "show all
         # text elements" checkbox and disagreed with the final render, which reads the edits file.
@@ -344,6 +356,14 @@ class Ctx:
         size = list(ex["font_size"])
         left = list(ex["left"])
         top = list(ex["top"])
+        # The size to draw at is the ANNOTATION's, not crello's raw float: the json carries it
+        # rounded (46.784 -> 47) and the renderer takes int(), so drawing from crello gives 46 and
+        # the reviewer approves a render the final annotation cannot reproduce. build_final_boxes
+        # measures from the json for the same reason -- 18.6% of elements differ.
+        for j, c in cm.items():
+            o = ann.get(j)
+            if o is not None and o.get("font_size") is not None and c < len(size):
+                size[c] = float(int(o["font_size"]))
         for k, o in (ov or {}).items():
             ci = cm.get(int(k))
             if ci is None:
@@ -364,24 +384,40 @@ class Ctx:
                     pass
             left[ci] = left[ci] + float(o.get("dx") or 0) / W
             top[ci] = top[ci] + float(o.get("dy") or 0) / H
+        ex = dict(ex)
+        ex.update(text=text, font=font, font_size=size, left=left, top=top)
+
         if wrap:
-            # runtime 렌더러가 wrap-to-fit 이므로 에디터도 같은 걸 보여준다. 편집된 font/size 를
-            # 반영해 감으므로, 폰트를 바꾸면 줄바꿈이 그 자리에서 달라진다.
-            for i, ci in cm.items():
+            # Render from the CURATED box, computed right here with the very function the pipeline
+            # uses. Showing crello's box instead made the preview a different picture from the final
+            # image on most designs -- the reviewer approved something the annotation never produced.
+            width, height = list(ex["width"]), list(ex["height"])
+            for i, ci in sorted(cm.items()):
                 if ci >= len(text):
                     continue
-                if (ov or {}).get(str(i), {}).get("nowrap"):
-                    continue                       # 이 요소는 원래대로 넘치게 둔다
                 tn = (self.type_feat.int2str(ex["type"][ci])
                       if isinstance(ex["type"][ci], int) else ex["type"][ci])
                 if tn != self.text_name or not (text[ci] or "").strip():
                     continue
+                o = (ov or {}).get(str(i), {})
+                wrapping = not o.get("nowrap")
                 fam = (self.fam.int2str(font[ci]) if isinstance(font[ci], int) else str(font[ci]))
-                text[ci] = self.wrapper.wrap(text[ci], ex["width"][ci] * W, fam,
-                                             size[ci], ex["letter_spacing"][ci],
-                                             bool(ex["capitalize"][ci]))
-        ex = dict(ex)
-        ex.update(text=text, font=font, font_size=size, left=left, top=top)
+                isz, ls = int(size[ci]), ex["letter_spacing"][ci]
+                cap = bool(ex["capitalize"][ci])
+                key = (split, did, ci, text[ci], fam, isz, wrapping,
+                       round(left[ci], 6), round(top[ci], 6))
+                r = self._box_cache.get(key)
+                if r is None:
+                    r = compute_box(ex, ci, W, H, max(W, H), fam, isz, ls, cap, wrapping,
+                                    self.args.margin, self.helper, self.renderer)
+                    if len(self._box_cache) > 4000:
+                        self._box_cache.clear()
+                    self._box_cache[key] = r
+                if r["box"] is None:
+                    continue
+                l, t, w, h = r["box"]
+                left[ci], top[ci], width[ci], height[ci] = l, t, w, h
+            ex.update(text=text, left=left, top=top, width=width, height=height)
 
         targets = {}
         for k, o in (ov or {}).items():
@@ -937,9 +973,10 @@ def main():
     repo = "/home/cvlab19/project/jaeho/elem2design"
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--json-dir", default=f"{repo}/dataset/dataset/json")
-    p.add_argument("--json-suffix", default="_edited",
-                   help="the json the final pipeline consumes: original line structure, "
-                        "no injected \\n -- what the renderer actually wraps")
+    p.add_argument("--json-suffix", default="_newline_normalized_v2",
+                   help="the PRISTINE base the pipeline edits from. Must not be a json that already "
+                        "has the edits applied (_edited): `orig_text` is read from here, so an edit "
+                        "baked into the base looks like 'no change' and is dropped on the next save")
     p.add_argument("--occlusion",
                    default=f"{repo}/dataset/dataset/curation/occlusion_review/decisions.tsv",
                    help="occlusion review sheet: text hidden by a later image/svg element")
@@ -956,6 +993,8 @@ def main():
     p.add_argument("--font-suggestions",
                    default=f"{repo}/dataset/dataset/curation/font_suggestions.jsonl",
                    help="suggest_fonts.py output: fonts ranked by ink-IoU against the preview")
+    p.add_argument("--margin", type=float, default=0.03,
+                   help="must match build_final_boxes --margin or the preview lies")
     p.add_argument("--port", type=int, default=8601)
     p.add_argument("--view-max", type=int, default=760)
     p.add_argument("--no-wrap", dest="wrap", action="store_false",
