@@ -1,0 +1,247 @@
+# PIPELINE_NEW — planner / predictor / judge 인터리브 파이프라인
+
+한 turn 에 group 하나씩, planner 와 predictor 가 맞물려 도는 레이아웃 생성 파이프라인.
+
+```
+turn t:  planner(대화)  ──► turn_plan (group 1개)
+             │
+             ▼
+         predictor(대화) ──► N개 샘플 ──► N장 렌더
+             │
+             ▼
+         judge(plan, N장) ──► 1장 선택
+             │
+             ▼
+         선택된 캔버스가 다음 turn 의 planner·predictor 입력
+                                        (남은 요소가 없을 때까지)
+```
+
+planner 가 자기 계획이 실제로 어떻게 그려졌는지 보고 다음 계획을 세운다는 점이 기존 구조와 다르다.
+기존에는 plan 을 한 번에 다 만들고 predictor 가 그것을 순서대로 실행했다.
+
+---
+
+## 1. 구성 — 프로세스 3개
+
+환경이 갈려서 한 프로세스에 못 올린다. predictor 의 `llava` 는 transformers 4.44.2 에서만 돌고
+(`llava_llama.py` 가 5.x 에서 사라진 `return_dict`/`output_attentions` 를 `super().forward` 로
+넘긴다), planner·judge 는 5.3.0 이 필요하다.
+
+| 역할 | 모델 | env | GPU | 형태 |
+|---|---|---|---|---|
+| planner | Qwen3-VL-8B + LoRA + vision merger | `e2d_junhwan` | 4 | HTTP 서버 :18010 |
+| predictor | LLaVA-Llama-3.1-8B + LoRA | `e2d` | 5 | orchestrator 안에서 in-process |
+| judge | Qwen3.5-9B | `e2d_junhwan` | 6 | vLLM OpenAI 서버 :18011 |
+
+렌더러(`crello.util`)가 `e2d` 에만 설치돼 있어 orchestrator 를 `e2d` 에 두고, planner·judge 는
+HTTP 로 부른다. judge 는 OpenAI 프로토콜이라 `--judge-url` / `--judge-model` 만 바꾸면 외부 API 로
+교체된다.
+
+---
+
+## 2. 실행
+
+```bash
+# 서버 2개 (한 번만)
+bash PIPELINE_NEW/servers/launch_all.sh
+#   개별 실행: run_planner.sh (GPU4) / run_judge.sh (GPU6)
+#   준비 확인: curl :18010/health , curl :18011/v1/models   (로딩에 수 분)
+
+# orchestrator
+source setup_env.sh
+export CUDA_VISIBLE_DEVICES=5          # torch import 보다 먼저
+cd /home/cvlab19/project/jaeho/elem2design
+python PIPELINE_NEW/run_pipeline.py \
+    --split test --ids 5faaae28a637ee11e3f8dd9d \
+    --n 3 --out-dir PIPELINE_NEW/OUTPUTS/run1
+```
+
+| 플래그 | 기본값 | 설명 |
+|---|---|---|
+| `--n` | 3 | turn 당 predictor 샘플 수 |
+| `--out-dir` | (필수) | turn 별 렌더·프롬프트·로그가 여기 쌓인다 |
+| `--split` / `--ids` / `--first-n` | test | 대상 샘플 |
+| `--max-turns` | 요소 수 + 4 | 안전 상한 |
+| `--predictor-temperature` / `--predictor-top-p` | 1.0 / 0.95 | 후보 다양성 |
+| `--planner-retries` | 2 | plan 파싱 실패 시 재시도(2회차부터 temperature 0.7) |
+| `--fill-missing` | center | 아무 후보도 배치 못 한 요소를 중앙에 합성 |
+| `--resume` | off | `final.png` 있는 디자인 건너뜀 |
+| `--intention-map` | — | `{design_id: intention}` json 으로 덮어쓰기 |
+
+`cd` 가 repo 루트여야 한다 — `render()` 가 실패 시 `app/placeholder.png` 를 **상대경로**로 연다.
+
+---
+
+## 3. 프롬프트
+
+`prompts/` 에 5개. 앞의 4개는 학습 데이터에서 그대로 가져온 것이고 임의로 고치면 안 된다
+(`smoke.py --stage prompt` 가 학습 json 과 대조해서 검증한다).
+
+| 파일 | 출처 | 플레이스홀더 |
+|---|---|---|
+| `planning_agent_w_retrieve_multiturn_first.txt` | POSTERGEN | `$title` `$intention` `$canvas_width` `$canvas_height` `$element_lines` `$retrieved_examples` |
+| `planning_agent_w_retrieve_multiturn_continue.txt` | POSTERGEN | `$current_canvas_image` `$remaining_element_lines` |
+| `predict_agent_multiturn_first.txt` | POSTERGEN (추출) | `$canvas_width` `$canvas_height` `$all_element_lines` `$retrieved_examples` `$current_group` `$target_group_elements` |
+| `predict_agent_multiturn_continue.txt` | POSTERGEN (추출) | `$current_canvas_state` `$current_group` `$target_group_elements` |
+| `judge_group_choice.txt` | 신규 작성 | `$canvas_width` `$canvas_height` `$current_group` `$target_group_elements` `$candidate_block` `$n_candidates` |
+
+치환은 `string.Template` 이 아니라 **이름 긴 것부터 `str.replace`** 다(`$canvas_width` 가
+`$canvas` 보다 먼저 소비되도록). `common/prompt_render.py:render_template`.
+
+### element line 포맷 — planner 와 predictor 가 다르다
+
+```
+planner  first     {"element_id":0,"type":"image","source_asset":"image slot"} <image>
+                   {"element_id":2,"type":"text","text":"Spring Clean"}
+planner  continue  {"element_id":0,"type":"image","source_asset":"supplied in the first turn"}
+                   (이미지 슬롯 없음 — continue turn 의 <image> 는 캔버스 1장뿐)
+predictor 양쪽     element 0: kind=image, asset=<image>
+                   element 2: kind=text, text="Spring Clean"
+```
+
+### 이미지 순서 (슬롯 순서와 일치해야 함)
+
+| | turn 0 | turn k>0 |
+|---|---|---|
+| planner | 이미지 요소(index 오름차순) → 참조 5장 | 캔버스 1장 |
+| predictor | 이미지 요소 전체 → 참조 5장 → 이번 group 의 이미지 자산 | 캔버스 1장 → 이번 group 의 이미지 자산 |
+
+---
+
+## 4. 데이터 소스
+
+| 항목 | 경로 |
+|---|---|
+| 캔버스 / `render_image` / `render_text` | `POSTERGEN/DATA_GENERATION_PIPELINE/data/{train,test}_curated_final.json` |
+| `title`, `intention` | `POSTERGEN/artifacts/viewer/design_metadata.json` (opencole 출처, test 2375/2375 커버) |
+| Top-5 참조 | `POSTERGEN/data/{train,test}/reference_inf_{train,test}.json` |
+| 요소 자산 | `/data/jaeho/layout/crello_images/<render_image[i]>` |
+| 참조 이미지 | `/data2/jaeho/crello_images_revised/<ref_id>/layer_4.png` |
+
+> `title` 은 crello 의 `title` 필드가 **아니다**. crello 는 `"Citation about green planet"` 인데
+> planner 는 `"Go Green | We can help you"` 로 학습됐다. 반드시 `design_metadata.json` 을 쓴다.
+
+---
+
+## 5. 출력
+
+```
+<out-dir>/
+  run_config.json      argv, 모델 경로, N, 온도, 프롬프트 sha256
+  summary.jsonl        디자인당 1줄 (turns / assigned / fallbacks / seconds)
+  <design_id>/
+    meta.json          캔버스·요소·자산경로·참조·title·intention(+출처)
+    turn_00/
+      planner_prompt.txt   planner_images.json   planner_raw.txt   planner_plan.json
+      predictor_prompt.txt predictor_images.json
+      cand_0.txt  cand_1.txt  cand_2.txt        후보 원문
+      cand_0.png  cand_1.png  cand_2.png        후보별 누적 렌더
+      cand_meta.json       후보별 coverage / 버린 id / 보정 / 합성
+      judge_prompt.txt     judge_raw.txt        judge.json
+      canvas.png           선택본 = 다음 turn 의 입력
+    turn_01/ ...
+    prediction.txt   final.png   log.json
+```
+
+turn 별 렌더가 `cand_*.png` / `canvas.png` 로 남아 진행 과정을 그대로 볼 수 있다.
+
+---
+
+## 6. 루프 세부
+
+### judge 앞의 coverage 게이트
+
+요소를 빠뜨린 후보가 더 "예뻐" 보일 수 있다. 그래서 **완결성(coverage)이 최대인 후보만** judge 에
+넘긴다. 후보가 하나로 좁혀지면 judge 를 아예 부르지 않고(`mode: coverage_gate`), N개가 전부
+동일하면 그것도 건너뛴다(`mode: identical_candidates`). 어느 경로였는지는 `judge.json` 에 남는다.
+
+### planner 출력 복구
+
+마크다운 펜스 제거 → 첫 균형 `{...}` → `turn_plan` 없으면 벗겨진 객체 허용 → 이미 배정된/없는 id
+제거 → 중복 제거 → 오름차순 → role 이 6종 밖이면 매핑 → `group_id` 중복이면 재발급 → 비면
+**temperature 0.7 로 재요청**(기본이 greedy 라 그냥 재시도하면 같은 문자열) → 그래도 비면
+**강제 그룹**(`elements=[min(remaining)]`). 강제 그룹이 있어 매 turn 최소 1개씩 줄고 루프가 끝난다.
+무엇이 발동했는지는 `planner_plan.json` 의 `repairs` 에 남는다.
+
+### predictor 출력 정제
+
+`{...}` 추출 → 이번 group 의 index 만 유지 → 중복 제거 → geometry 정규화 → 텍스트 요소의 누락
+속성을 crello GT 로 채움 → coverage 계산 → 아무도 배치 못 한 요소는 중앙에 합성.
+
+geometry 정규화가 필요한 이유: 모델이 가끔 `"height":"394"` 처럼 **`pos_N` 대신 따옴표 친 숫자**를
+낸다. `unmap_pos_tokens` 는 `pos_N` 만 바꾸므로 그 값이 문자열째 skia 까지 가서 렌더가 통째로
+실패한다(캔버스가 하얗게 나온다). 실측으로 잡은 케이스다.
+
+텍스트 속성을 채우는 이유: `font`/`font_size`/`color` 등이 하나라도 없으면 렌더러의 스키마가 그
+요소를 **조용히 버린다**. 부분적으로 맞은 예측이 통째로 사라지는 것을 막는다.
+
+### 종료
+
+`remaining` 소진 / `max_turns` 도달 / 2턴 연속 진전 없으면 `min(remaining)` 강제 배정.
+
+---
+
+## 7. 검증
+
+```bash
+python PIPELINE_NEW/smoke.py --stage prompt      # GPU·서버 불필요
+python PIPELINE_NEW/smoke.py --stage render      # env e2d
+python PIPELINE_NEW/smoke.py --stage predictor   # env e2d + GPU
+python PIPELINE_NEW/smoke.py --stage planner     # planner 서버 필요
+python PIPELINE_NEW/smoke.py --stage judge       # judge 서버 필요
+```
+
+| 단계 | 확인하는 것 |
+|---|---|
+| `prompt` | 학습 샘플의 turn 을 재구성해 학습 json 과 **문자열·이미지 목록이 동일**한지. 자산 매핑과 element line 포맷을 한 번에 잡는다 |
+| `render` | GT 예측 문자열 → 캔버스 크기의 비어있지 않은 PNG |
+| `predictor` | vocab 128480, `pos_100` 이 단일 토큰, 후보가 `pos_N` 형태이고 서로 다름 |
+| `planner` | `turn_plan` 파싱, role 6종, elements 비지 않음 |
+| `judge` | 명백한 정답이 있는 합성 캔버스 3장에서 그것을 고름 |
+
+실행 확인 결과(2026-08-11): 5단계 전부 통과. 전체 루프는 `5faaae28a637ee11e3f8dd9d`(6요소)에서
+3 turn 만에 6/6 배치, fallback 0, 50초.
+
+---
+
+## 8. 알아둘 것 (전부 실측으로 확인한 함정)
+
+1. **요소 자산은 `render_image[index]` 다.** `ele_{index}.png` 가 아니다 — index 0 이 `ele_1.png`,
+   index 5 가 `ele_13.png` 인 식이다(`ele_N` 은 crello 의 원래 z-order). 200/200 디자인에서
+   `[render_image[i] for i in 이미지요소]` 가 학습 `image` 배열과 일치했다.
+2. **이미지 요소 판별은 `render_text[i] == ""`.**
+3. `pos_N ↔ px`: `px = round(N/223 * dim)`. left/width 는 폭, top/height 는 높이 기준.
+4. `order` 는 **디자인 전역 z-rank** 다. 그룹이 z 로 교차하므로 렌더 직전에 누적 문자열 **전체**를
+   `reorder_elements_by_order_global` 에 통과시킨다. 매 turn 다시.
+5. **predictor N 샘플은 `generate(num_return_sequences=N)` 한 번**으로 얻는다.
+   `LlavaLlamaForCausalLM.generate` 가 이미지를 `inputs_embeds` 로 합친 뒤 `super().generate` 를
+   부르므로 시퀀스 확장이 정상 동작하고 vision tower·prefill 이 1회로 끝난다. 그리고
+   `inputs_embeds` 로 생성하므로 출력은 **새 토큰만** 나온다(프롬프트 접두를 자르면 안 된다).
+6. **`use_cache=True` 를 명시한다.** 체크포인트 `config.json` 이 `use_cache: false` 라 그대로 두면
+   KV 캐시 없이 O(n²) 로 디코딩된다(기존 `llava/infer/infer.py` 도 같은 문제를 갖고 있다).
+7. **planner 는 `chat_template.jinja` 를 쓰지 않는다.** 학습 시 raw `<|im_start|>` 문자열을 직접
+   만들었고 system 메시지가 없다. `apply_chat_template` 을 쓰면 system 블록이 끼어든다.
+8. **`non_lora_state_dict.bin`(vision merger, 24 텐서) 을 반드시 싣는다.** `strict=False` 라 접두가
+   어긋나면 아무것도 안 실리고 **랜덤 초기화 merger** 로 그럴듯한 쓰레기 plan 이 나온다.
+   `planner_server.py` 가 `assert not unexpected` 로 기동 시 죽이고, 로드된 텐서 수를 찍는다.
+9. **judge(vLLM)는 flashinfer 샘플러를 끈다.** 그게 켜져 있으면 시작할 때 CUDA 커널을 JIT 빌드하는데,
+   `conda run` 이 env 의 gcc 14.3 을 PATH 앞에 놓고 CUDA 12.4 의 nvcc 는 gcc>13 을 거부한다.
+   `NVCC_PREPEND_FLAGS` 로 `-ccbin` 을 줘도 flashinfer 가 뒤에 자기 것을 붙여 이긴다.
+   `VLLM_USE_FLASHINFER_SAMPLER=0` 으로 컴파일 자체를 피한다(`servers/run_judge.sh`).
+10. **judge 후보 이미지는 `[CANDIDATE k]` 라벨과 교차**해서 보낸다. 라벨 없이 N장을 붙이면 모델이
+    설명한 이미지와 다른 인덱스를 반환하는 일이 흔하다.
+11. FastAPI 라우트의 pydantic 모델은 **모듈 레벨**에 둔다. `from __future__ import annotations` 와
+    함께 함수 안에 정의하면 FastAPI 가 타입을 못 찾아 body 를 query 파라미터로 취급하고, 모든
+    POST 가 422 로 떨어진다.
+12. `pkill -f` 는 자기 자신을 잡는다. 프로세스 정리는
+    `ps -eo pid,args | awk '$2=="python" && /패턴/ {print $1}'` 로.
+
+### 품질에 관한 참고
+
+- 예측기 체크포인트 옆의 `note.txt` 에 **"multi turn 제대로 반영 안됨"** 이라고 적혀 있다. turn 1
+  이후 품질이 기대에 못 미치면 파이프라인이 아니라 체크포인트 쪽을 먼저 의심할 것.
+- planner 는 학습 시 **GT 레이아웃으로 렌더한 캔버스**를 봤지만 추론 시에는 predictor 출력 캔버스를
+  본다. 초반 turn 이 무너지면 그 뒤가 같이 무너질 수 있다. `log.json` 의 turn 별 role·group 크기를
+  보면 열화가 보인다.
+- turn 0 의 배경 배치는 디자인에 따라 편차가 크다. 실측(train 5개, greedy): 3개는 GT 와 정확히
+  일치(`[0,0,223,223]`), 1개는 근접, 1개는 크게 빗나갔다.

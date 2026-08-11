@@ -1,0 +1,104 @@
+"""Judge: picks which candidate render best matches the turn's plan.
+
+Spoken to over the OpenAI chat-completions protocol, so the local Qwen3.5-9B vLLM server can be
+swapped for a hosted model by changing `--judge-url` and `--judge-model` alone.
+
+The candidate images are interleaved with `[CANDIDATE k]` text parts rather than appended as a bare
+run of images. A model given N unlabelled images routinely returns an index that does not correspond
+to the image it described; the labels are what bind index to picture.
+
+Nothing here raises: a judge failure falls back to candidate 0 and records why, because losing the
+whole design to a flaky HTTP call is far worse than taking the first candidate.
+"""
+from __future__ import annotations
+
+import base64
+import io
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from common.http import post_json, wait_for  # noqa: E402
+from common.parsing import parse_judge_choice  # noqa: E402
+from common.prompt_render import JUDGE, load_prompt, render_template  # noqa: E402
+
+MAX_SIDE = 768  # keeps the request ~1 MB for N=3 and the vision token count bounded
+
+
+def _data_url(path: str) -> str:
+    from PIL import Image
+
+    img = Image.open(path).convert("RGB")
+    if max(img.size) > MAX_SIDE:
+        scale = MAX_SIDE / max(img.size)
+        img = img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", optimize=True)
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+class JudgeClient:
+    def __init__(self, url: str = "http://127.0.0.1:18011",
+                 model: str = "qwen3.5-9b-judge", timeout: float = 300.0, retries: int = 2):
+        self.url = url.rstrip("/")
+        self.model = model
+        self.timeout = timeout
+        self.retries = retries
+
+    def ready(self, timeout: float = 1800.0) -> bool:
+        return wait_for(f"{self.url}/v1/models", timeout=timeout, label="judge")
+
+    def choose(self, turn_plan: dict, canvas_w: int, canvas_h: int, target_lines: str,
+               candidate_paths: list[str], *, previous_canvas: str | None = None):
+        """(index0, info). `info` carries the prompt, raw reply and how the index was obtained."""
+        import json
+
+        n = len(candidate_paths)
+        if n == 1:
+            return 0, {"mode": "single", "prompt": "", "raw": ""}
+
+        block_lines = []
+        images: list[str] = []
+        if previous_canvas and os.path.exists(previous_canvas):
+            block_lines.append("[CANVAS BEFORE THIS TURN]\n<image>\n")
+            images.append(previous_canvas)
+        for k, p in enumerate(candidate_paths, start=1):
+            block_lines.append(f"[CANDIDATE {k}]\n<image>\n")
+            images.append(p)
+
+        text = render_template(load_prompt(JUDGE), {
+            "canvas_width": str(canvas_w),
+            "canvas_height": str(canvas_h),
+            "current_group": json.dumps(turn_plan, ensure_ascii=False, indent=2),
+            "target_group_elements": target_lines,
+            "candidate_block": "\n".join(block_lines),
+            "n_candidates": str(n),
+        })
+
+        # split on the slots so each image becomes its own content part, in order
+        parts, chunks = [], text.split("<image>")
+        for i, chunk in enumerate(chunks):
+            if chunk:
+                parts.append({"type": "text", "text": chunk})
+            if i < len(images):
+                parts.append({"type": "image_url", "image_url": {"url": _data_url(images[i])}})
+
+        payload = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": parts}],
+            "max_tokens": 256,
+            "temperature": 0.0,
+            "top_p": 1.0,
+            # Qwen3.5 can otherwise spend the whole budget inside <think> and return nothing
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        try:
+            resp = post_json(f"{self.url}/v1/chat/completions", payload,
+                             timeout=self.timeout, retries=self.retries)
+            raw = resp["choices"][0]["message"]["content"] or ""
+        except Exception as exc:
+            return 0, {"mode": "http_error", "error": str(exc), "prompt": text, "raw": ""}
+
+        idx, mode = parse_judge_choice(raw, n, default=0)
+        return idx, {"mode": mode, "prompt": text, "raw": raw}

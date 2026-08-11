@@ -1,0 +1,17 @@
+Continue the same sequential planning conversation. Prior assistant responses in the conversation are already validated and immutable.
+
+[CURRENT CANVAS AFTER PREVIOUS TURNS]
+$current_canvas_image
+
+The image above is the cumulative canvas after every previously planned group has been rendered. Treat all visible placements as fixed context. Plan the next group relative to this current canvas without moving, resizing, regrouping, or reassigning any previously planned element.
+
+[REMAINING IMMUTABLE ELEMENT INVENTORY]
+$remaining_element_lines
+
+Choose exactly one dependency-ready group containing one or more remaining elements. Do not reuse an element from an earlier assistant response, invent an element, or expose more than the single next group. Conversation order defines execution order; numeric group identifiers do not. Choose a non-negative group identifier that has not appeared in an earlier assistant response.
+
+Choose exactly one role label: `background block`, `visual/hero block`, `title/headline block`, `content block`, `support block`, or `decorative block`.
+
+Return exactly one valid JSON object and nothing else. The top-level object must contain exactly `turn_plan`. `turn_plan` must contain exactly `group_id`, `role`, `elements`, `rationale`, and `layout_instruction`. `rationale` must contain exactly `why_this_group`, `why_now`, and `why_this_layout`. List member element identifiers once each in ascending numerical order. Do not use Markdown or output any extra field.
+
+Stop only when no element remains after the current response; otherwise wait for the next continuation request.

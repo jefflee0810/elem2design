@@ -1,0 +1,323 @@
+"""Orchestrator: planner -> predictor (N samples) -> judge, one group per turn.
+
+    source setup_env.sh
+    export CUDA_VISIBLE_DEVICES=5          # before torch is imported
+    cd /home/cvlab19/project/jaeho/elem2design
+    python PIPELINE_NEW/run_pipeline.py --split test --ids <id> --n 3 --out-dir <dir>
+
+The predictor runs in this process (its renderer only exists in env `e2d`); the planner and judge
+are HTTP services in env `e2d_junhwan`.
+
+Every turn writes its exact inputs and outputs under `<out-dir>/<design_id>/turn_NN/`, so any turn
+can be replayed or inspected without rerunning the models.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from clients_planner import PlannerClient  # noqa: E402
+from common import design_data, parsing  # noqa: E402
+from common import prompt_render as pr  # noqa: E402
+from common.render_util import chunk, render_prediction  # noqa: E402
+from judge_client import JudgeClient  # noqa: E402
+
+
+def _write(path: str, text: str) -> None:
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def _dump(path: str, obj) -> None:
+    _write(path, json.dumps(obj, ensure_ascii=False, indent=2))
+
+
+def gt_text_attrs(record) -> dict:
+    """Ground-truth typography per element, used to repair a partial text prediction.
+
+    An element missing any of these is dropped silently by the renderer's schema, so filling them is
+    what keeps a nearly-good prediction from losing the element entirely.
+    """
+    out: dict[int, dict] = {}
+    try:
+        import datasets as ds
+        from layoutlib.hfds import hfds_factory, hfds_helper_factory
+
+        ds.disable_progress_bars()
+        dd = hfds_factory("crello")
+        split = record.split
+        idx = {x: i for i, x in enumerate(dd[split]["id"])}
+        if record.design_id not in idx:
+            return out
+        helper = hfds_helper_factory("crello", features=dd[split].features)
+        ex = dd[split][idx[record.design_id]]
+        fam = helper.features["font"].feature
+        align = helper.features["text_align"].feature
+        import re
+
+        cm = {}
+        for i, p in enumerate(record.render_image):
+            m = re.search(r"ele_(\d+)\.png", p)
+            if m:
+                cm[i] = int(m.group(1))
+        for i, ci in cm.items():
+            if record.is_image(i) or ci >= ex["length"]:
+                continue
+            f = ex["font"][ci]
+            a = ex["text_align"][ci]
+            out[i] = {
+                "color": list(ex["color"][ci]) if ex["color"][ci] is not None else [0, 0, 0],
+                "angle": float(ex["angle"][ci] or 0),
+                "font_size": int(ex["font_size"][ci] or 32),
+                "text_align": align.int2str(a) if isinstance(a, int) else str(a),
+                "line_height": float(ex["line_height"][ci] or 1.0),
+                "font": fam.int2str(f) if isinstance(f, int) else str(f),
+                "capitalize": "true" if ex["capitalize"][ci] else "false",
+                "letter_spacing": float(ex["letter_spacing"][ci] or 0.0),
+            }
+    except Exception as exc:
+        print(f"[gt_attrs] unavailable ({exc}); falling back to generic defaults")
+    return out
+
+
+def run_design(record, session_factory, planner: PlannerClient, judge: JudgeClient,
+               args, out_dir: str) -> dict:
+    t_start = time.time()
+    os.makedirs(out_dir, exist_ok=True)
+    _dump(os.path.join(out_dir, "meta.json"), record.meta())
+
+    session = session_factory(record)
+    attrs = gt_text_attrs(record)
+
+    remaining = list(record.element_ids)
+    used_group_ids: set[int] = set()
+    planner_turns: list[dict] = []
+    pred_accum = ""
+    canvas_path: str | None = None
+    log: list[dict] = []
+    fallbacks = 0
+    max_turns = args.max_turns or (len(record.element_ids) + 4)
+    stalled = 0
+
+    for turn in range(max_turns):
+        if not remaining:
+            break
+        tdir = os.path.join(out_dir, f"turn_{turn:02d}")
+        os.makedirs(tdir, exist_ok=True)
+        t0 = time.time()
+
+        # ---------------------------------------------------------------- planner
+        if turn == 0:
+            user_text, images = pr.planner_first_turn(record)
+        else:
+            user_text, images = pr.planner_continue_turn(record, remaining, canvas_path)
+        planner_turns.append({"user_text": user_text, "images": images})
+        _write(os.path.join(tdir, "planner_prompt.txt"), user_text)
+        _dump(os.path.join(tdir, "planner_images.json"), images)
+
+        plan, repairs, raw, retries = None, [], "", 0
+        for attempt in range(args.planner_retries + 1):
+            temp = 0.0 if attempt == 0 else 0.7  # a greedy retry would repeat the same string
+            try:
+                raw = planner.plan(record.design_id, planner_turns, temperature=temp)
+            except Exception as exc:
+                raw = ""
+                repairs.append(f"http:{exc}")
+            plan, rep = parsing.parse_turn_plan(
+                raw, remaining=remaining, used_group_ids=used_group_ids, turn=turn
+            )
+            repairs += rep
+            retries = attempt
+            if plan:
+                break
+        forced = False
+        if plan is None:
+            plan = parsing.forced_plan(remaining, used_group_ids, record, turn)
+            forced = True
+            fallbacks += 1
+        _write(os.path.join(tdir, "planner_raw.txt"), raw)
+        _dump(os.path.join(tdir, "planner_plan.json"),
+              {"turn_plan": plan, "repairs": repairs, "retries": retries, "forced": forced})
+        planner_turns[-1]["assistant_text"] = json.dumps({"turn_plan": plan}, ensure_ascii=False)
+
+        target = plan["elements"]
+
+        # ---------------------------------------------------------------- predictor
+        cands, pred_text, pred_images = session.sample(
+            plan, target, n=args.n,
+            temperature=args.predictor_temperature, top_p=args.predictor_top_p,
+        )
+        _write(os.path.join(tdir, "predictor_prompt.txt"), pred_text)
+        _dump(os.path.join(tdir, "predictor_images.json"), pred_images)
+
+        parsed, renders = [], []
+        for k, c in enumerate(cands):
+            _write(os.path.join(tdir, f"cand_{k}.txt"), c)
+            cand = parsing.sanitize_prediction(c, target, record, attrs)
+            if args.fill_missing == "center":
+                parsing.fill_missing(cand, target, record, attrs, next_order=900 + turn * 10)
+            parsed.append(cand)
+            img = render_prediction(pred_accum + chunk(cand.line), record)
+            p = os.path.join(tdir, f"cand_{k}.png")
+            img.save(p)
+            renders.append(p)
+
+        # ---------------------------------------------------------------- judge
+        best_cov = max(c.coverage for c in parsed)
+        pool = [i for i, c in enumerate(parsed) if c.coverage >= best_cov - 1e-9]
+        if len(set(c.line for c in parsed)) == 1:
+            chosen, jinfo = 0, {"mode": "identical_candidates", "prompt": "", "raw": ""}
+        elif len(pool) == 1:
+            chosen, jinfo = pool[0], {"mode": "coverage_gate", "prompt": "", "raw": ""}
+        else:
+            sub = [renders[i] for i in pool]
+            rel, jinfo = judge.choose(
+                plan, record.canvas_width, record.canvas_height,
+                pr.predictor_element_lines(target, record.render_text), sub,
+                previous_canvas=canvas_path,
+            )
+            chosen = pool[min(rel, len(pool) - 1)]
+        _write(os.path.join(tdir, "judge_prompt.txt"), jinfo.get("prompt", ""))
+        _write(os.path.join(tdir, "judge_raw.txt"), jinfo.get("raw", ""))
+        _dump(os.path.join(tdir, "judge.json"),
+              {"chosen": chosen, "pool": pool, "mode": jinfo.get("mode"),
+               "error": jinfo.get("error")})
+        _dump(os.path.join(tdir, "cand_meta.json"),
+              {"distinct": len(set(c.line for c in parsed)),
+               "candidates": [c.meta() for c in parsed]})
+
+        # ---------------------------------------------------------------- commit
+        best = parsed[chosen]
+        pred_accum += chunk(best.line)
+        _write(os.path.join(tdir, "accepted.txt"), best.line)
+        canvas_path = os.path.join(tdir, "canvas.png")
+        shutil.copyfile(renders[chosen], canvas_path)
+        session.accept(cands[chosen], canvas_path)
+
+        placed = [e["index"] for e in best.elements]
+        before = len(remaining)
+        remaining = [i for i in remaining if i not in set(placed)]
+        used_group_ids.add(plan["group_id"])
+        stalled = stalled + 1 if len(remaining) == before else 0
+
+        log.append({
+            "turn": turn, "group_id": plan["group_id"], "role": plan["role"],
+            "elements": target, "placed": placed, "forced": forced, "retries": retries,
+            "repairs": repairs, "chosen": chosen, "judge_mode": jinfo.get("mode"),
+            "coverage": [round(c.coverage, 3) for c in parsed],
+            "filled": best.filled, "remaining": len(remaining),
+            "seconds": round(time.time() - t0, 1),
+        })
+        print(f"  turn {turn:02d}  group {plan['group_id']} {plan['role']:<20} "
+              f"elems={target} chosen={chosen}({jinfo.get('mode')}) remaining={len(remaining)}")
+
+        if stalled >= 2 and remaining:
+            forced_e = min(remaining)
+            remaining.remove(forced_e)
+            fallbacks += 1
+            print(f"  turn {turn:02d}  no progress twice; dropping element {forced_e}")
+
+    _write(os.path.join(out_dir, "prediction.txt"), pred_accum)
+    final = render_prediction(pred_accum, record)
+    final.save(os.path.join(out_dir, "final.png"))
+    summary = {
+        "design_id": record.design_id, "split": record.split,
+        "turns": len(log), "n_elements": len(record.element_ids),
+        "assigned": len(record.element_ids) - len(remaining),
+        "unassigned": remaining, "fallbacks": fallbacks,
+        "seconds": round(time.time() - t_start, 1),
+    }
+    _dump(os.path.join(out_dir, "log.json"), {"summary": summary, "turns": log})
+    return summary
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--split", default="test", choices=["train", "test"])
+    ap.add_argument("--ids", nargs="*", default=None)
+    ap.add_argument("--first-n", type=int, default=0)
+    ap.add_argument("--out-dir", required=True)
+    ap.add_argument("--n", type=int, default=3, help="predictor samples per turn")
+    ap.add_argument("--max-turns", type=int, default=0)
+    ap.add_argument("--predictor-model", default=None)
+    ap.add_argument("--predictor-temperature", type=float, default=1.0)
+    ap.add_argument("--predictor-top-p", type=float, default=0.95)
+    ap.add_argument("--planner-url", default="http://127.0.0.1:18010")
+    ap.add_argument("--planner-retries", type=int, default=2)
+    ap.add_argument("--judge-url", default="http://127.0.0.1:18011")
+    ap.add_argument("--judge-model", default="qwen3.5-9b-judge")
+    ap.add_argument("--fill-missing", choices=["center", "none"], default="center")
+    ap.add_argument("--intention-map", default=None)
+    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--no-wait", action="store_true", help="skip the server readiness poll")
+    args = ap.parse_args()
+
+    os.makedirs(args.out_dir, exist_ok=True)
+    intent = json.load(open(args.intention_map)) if args.intention_map else None
+    records = design_data.load_records(args.split, args.ids, intention_map=intent)
+    ids = args.ids or sorted(records)
+    if args.first_n:
+        ids = ids[: args.first_n]
+
+    planner = PlannerClient(args.planner_url)
+    judge = JudgeClient(args.judge_url, args.judge_model)
+    if not args.no_wait:
+        if not planner.ready():
+            raise SystemExit("planner server not ready")
+        if not judge.ready():
+            print("[warn] judge not ready; candidates will fall back to index 0")
+
+    from predictor_session import DEFAULT_MODEL, PredictorSession, load_predictor
+
+    model_path = args.predictor_model or DEFAULT_MODEL
+    tok, model, proc = load_predictor(model_path)
+
+    _dump(os.path.join(args.out_dir, "run_config.json"), {
+        "argv": sys.argv, "split": args.split, "n": args.n,
+        "predictor_model": model_path, "planner_url": args.planner_url,
+        "judge_url": args.judge_url, "judge_model": args.judge_model,
+        "predictor_temperature": args.predictor_temperature,
+        "prompt_sha256": {p: pr.prompt_sha256(p) for p in
+                          (pr.PLANNER_FIRST, pr.PLANNER_CONTINUE, pr.PREDICTOR_FIRST,
+                           pr.PREDICTOR_CONTINUE, pr.JUDGE)},
+    })
+
+    summary_path = os.path.join(args.out_dir, "summary.jsonl")
+    for n, did in enumerate(ids, 1):
+        rec = records.get(did)
+        out_dir = os.path.join(args.out_dir, did)
+        if rec is None:
+            print(f"[{n}/{len(ids)}] {did}: not found, skipping")
+            continue
+        if not rec.reference_paths:
+            print(f"[{n}/{len(ids)}] {did}: no Top-5 references, skipping")
+            with open(summary_path, "a") as fh:
+                fh.write(json.dumps({"design_id": did, "error": "no_references"}) + "\n")
+            continue
+        if args.resume and os.path.exists(os.path.join(out_dir, "final.png")):
+            print(f"[{n}/{len(ids)}] {did}: done already")
+            continue
+        print(f"[{n}/{len(ids)}] {did}  {len(rec.element_ids)} elements")
+        try:
+            s = run_design(
+                rec, lambda r: PredictorSession(model, tok, proc, r),
+                planner, judge, args, out_dir,
+            )
+        except Exception as exc:
+            import traceback
+
+            traceback.print_exc()
+            s = {"design_id": did, "error": f"{type(exc).__name__}: {exc}"}
+        with open(summary_path, "a") as fh:
+            fh.write(json.dumps(s, ensure_ascii=False) + "\n")
+        print(f"      -> {s}")
+
+
+if __name__ == "__main__":
+    main()
