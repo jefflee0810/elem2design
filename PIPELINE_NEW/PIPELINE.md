@@ -70,6 +70,17 @@ python PIPELINE_NEW/run_pipeline.py \
 
 `cd` 가 repo 루트여야 한다 — `render()` 가 실패 시 `app/placeholder.png` 를 **상대경로**로 연다.
 
+### 렌더러 플래그는 파이프라인이 직접 고정한다
+
+학습 캔버스는 `WRAP_TEXT=1`, `EXTRA_FONTS=1`, `APPLY_OPACITY=unset` 으로 렌더됐다
+(`DATA_GENERATION_PIPELINE/runs/train_curated_final/launch_full_train_qwen27b*.sh`). 추론도 같아야
+모델이 학습 때와 같은 그림을 본다.
+
+`setup_env.sh` 는 프로파일마다 이 값을 다르게 export 하므로(예: `original` 은 `EXTRA_FONTS` 를 켜지
+않아 폰트 5종이 Montserrat 로 폴백된다) 어떤 프로파일을 source 했는지에 결과가 좌우되면 안 된다.
+그래서 `common/renderer_env.py` 가 opencole import 전에 값을 **덮어쓴다**. 실제 적용값은 시작 시
+`[renderer] {...}` 로 찍히고 `run_config.json` 의 `renderer` 에도 남는다.
+
 ---
 
 ## 3. 프롬프트
@@ -224,16 +235,21 @@ python PIPELINE_NEW/smoke.py --stage judge       # judge 서버 필요
 8. **`non_lora_state_dict.bin`(vision merger, 24 텐서) 을 반드시 싣는다.** `strict=False` 라 접두가
    어긋나면 아무것도 안 실리고 **랜덤 초기화 merger** 로 그럴듯한 쓰레기 plan 이 나온다.
    `planner_server.py` 가 `assert not unexpected` 로 기동 시 죽이고, 로드된 텐서 수를 찍는다.
-9. **judge(vLLM)는 flashinfer 샘플러를 끈다.** 그게 켜져 있으면 시작할 때 CUDA 커널을 JIT 빌드하는데,
+9. **`OPENCOLE_WRAP_TEXT=1` 이 wrap-to-fit 켜짐이다**(0 이 끔). 파이프라인은 이 값과
+   `OPENCOLE_EXTRA_FONTS=1` 을 `common/renderer_env.py` 에서 고정하므로 프로파일과 무관하게 항상
+   학습과 같은 렌더가 된다. 참고로 `setup_env.sh` 의 `original` 프로파일은 원래 큐레이션 **이전**
+   체크포인트 재현용이라 wrap 을 끄는 자리였다 — 지금은 주석과 값이 어긋나 있으니 그 프로파일로
+   옛 체크포인트를 재현할 계획이면 정리가 필요하다.
+10. **judge(vLLM)는 flashinfer 샘플러를 끈다.** 그게 켜져 있으면 시작할 때 CUDA 커널을 JIT 빌드하는데,
    `conda run` 이 env 의 gcc 14.3 을 PATH 앞에 놓고 CUDA 12.4 의 nvcc 는 gcc>13 을 거부한다.
    `NVCC_PREPEND_FLAGS` 로 `-ccbin` 을 줘도 flashinfer 가 뒤에 자기 것을 붙여 이긴다.
    `VLLM_USE_FLASHINFER_SAMPLER=0` 으로 컴파일 자체를 피한다(`servers/run_judge.sh`).
-10. **judge 후보 이미지는 `[CANDIDATE k]` 라벨과 교차**해서 보낸다. 라벨 없이 N장을 붙이면 모델이
+11. **judge 후보 이미지는 `[CANDIDATE k]` 라벨과 교차**해서 보낸다. 라벨 없이 N장을 붙이면 모델이
     설명한 이미지와 다른 인덱스를 반환하는 일이 흔하다.
-11. FastAPI 라우트의 pydantic 모델은 **모듈 레벨**에 둔다. `from __future__ import annotations` 와
+12. FastAPI 라우트의 pydantic 모델은 **모듈 레벨**에 둔다. `from __future__ import annotations` 와
     함께 함수 안에 정의하면 FastAPI 가 타입을 못 찾아 body 를 query 파라미터로 취급하고, 모든
     POST 가 422 로 떨어진다.
-12. `pkill -f` 는 자기 자신을 잡는다. 프로세스 정리는
+13. `pkill -f` 는 자기 자신을 잡는다. 프로세스 정리는
     `ps -eo pid,args | awk '$2=="python" && /패턴/ {print $1}'` 로.
 
 ### 품질에 관한 참고

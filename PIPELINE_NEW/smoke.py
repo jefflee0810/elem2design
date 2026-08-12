@@ -19,6 +19,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from common import renderer_env  # noqa: E402  -- must precede any opencole import
+
 from common import design_data, prompt_render as pr  # noqa: E402
 
 PLANNER_TRAIN = "/home/cvlab19/project/junhwan/POSTERGEN/data/train/planner_train.json"

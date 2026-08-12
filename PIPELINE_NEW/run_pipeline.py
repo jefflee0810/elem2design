@@ -22,6 +22,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from common import renderer_env  # noqa: E402  -- must precede any opencole import
+
 from clients_planner import PlannerClient  # noqa: E402
 from common import design_data, parsing  # noqa: E402
 from common import prompt_render as pr  # noqa: E402
@@ -273,6 +275,7 @@ def main():
         if not judge.ready():
             print("[warn] judge not ready; candidates will fall back to index 0")
 
+    print(f"[renderer] {renderer_env.values()}")
     from predictor_session import DEFAULT_MODEL, PredictorSession, load_predictor
 
     model_path = args.predictor_model or DEFAULT_MODEL
@@ -283,6 +286,7 @@ def main():
         "predictor_model": model_path, "planner_url": args.planner_url,
         "judge_url": args.judge_url, "judge_model": args.judge_model,
         "predictor_temperature": args.predictor_temperature,
+        "renderer": renderer_env.values(),
         "prompt_sha256": {p: pr.prompt_sha256(p) for p in
                           (pr.PLANNER_FIRST, pr.PLANNER_CONTINUE, pr.PREDICTOR_FIRST,
                            pr.PREDICTOR_CONTINUE, pr.JUDGE)},

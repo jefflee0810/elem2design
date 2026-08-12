@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import os
 
+from . import renderer_env  # noqa: F401  -- pins the renderer flags before opencole is imported
+
 REPO_ROOT = "/home/cvlab19/project/jaeho/elem2design"
 
 _render = None
