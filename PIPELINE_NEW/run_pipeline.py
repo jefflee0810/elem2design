@@ -279,7 +279,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", default="test", choices=["train", "test"])
     ap.add_argument("--ids", nargs="*", default=None)
-    ap.add_argument("--first-n", type=int, default=0)
+    ap.add_argument("--first-n", type=int, default=0, help="dataset order, from --start")
+    ap.add_argument("--start", type=int, default=0, help="skip this many designs first")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--n", type=int, default=3, help="predictor samples per turn")
     ap.add_argument("--max-turns", type=int, default=0)
@@ -303,7 +304,13 @@ def main():
     os.makedirs(args.out_dir, exist_ok=True)
     intent = json.load(open(args.intention_map)) if args.intention_map else None
     records = design_data.load_records(args.split, args.ids, intention_map=intent)
-    ids = args.ids or sorted(records)
+    # Dataset order, not sorted(): `load_records` inserts in the order of *_curated_final.json and
+    # dicts preserve that. Sorting alphabetically made `--first-n N` select a completely different
+    # slice (only 1 of 100 designs overlapped on the test split) and broke comparability with every
+    # other script here, which all slice the json list directly.
+    ids = args.ids or list(records)
+    if args.start:
+        ids = ids[args.start:]
     if args.first_n:
         ids = ids[: args.first_n]
 
@@ -327,6 +334,7 @@ def main():
         "judge_url": args.judge_url, "judge_model": args.judge_model,
         "predictor_temperature": args.predictor_temperature,
         "renderer": renderer_env.values(),
+        "order": "dataset (curated_final.json)",
         "prompt_sha256": {p: pr.prompt_sha256(p) for p in
                           (pr.PLANNER_FIRST, pr.PLANNER_CONTINUE, pr.PREDICTOR_FIRST,
                            pr.PREDICTOR_CONTINUE, pr.JUDGE)},

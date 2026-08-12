@@ -60,13 +60,18 @@ python PIPELINE_NEW/run_pipeline.py \
 |---|---|---|
 | `--n` | 3 | turn 당 predictor 샘플 수 |
 | `--out-dir` | (필수) | turn 별 렌더·프롬프트·로그가 여기 쌓인다 |
-| `--split` / `--ids` / `--first-n` | test | 대상 샘플 |
+| `--split` / `--ids` | test | 대상 샘플 |
+| `--start` / `--first-n` | 0 / 전체 | **데이터셋 순서**로 건너뛰기·개수 제한 (알파벳 정렬 아님) |
 | `--max-turns` | 요소 수 + 4 | 안전 상한 |
 | `--predictor-temperature` / `--predictor-top-p` | 1.0 / 0.95 | 후보 다양성 |
 | `--planner-retries` | 2 | plan 파싱 실패 시 재시도(2회차부터 temperature 0.7) |
 | `--fill-missing` | center | 아무 후보도 배치 못 한 요소를 중앙에 합성 |
 | `--resume` | off | `final.png` 있는 디자인 건너뜀 |
 | `--intention-map` | — | `{design_id: intention}` json 으로 덮어쓰기 |
+
+`--ids` 없이 돌리면 **`*_curated_final.json` 에 들어있는 순서**대로 처리한다(test 첫 샘플은
+`5faaae28a637ee11e3f8dd9d`). 이 저장소의 다른 스크립트들이 전부 json 리스트를 그대로 슬라이스하므로
+그것과 맞췄다 — 알파벳 정렬을 쓰면 `--first-n 100` 이 완전히 다른 100개를 고른다(실측: 겹치는 것 1개).
 
 `cd` 가 repo 루트여야 한다 — `render()` 가 실패 시 `app/placeholder.png` 를 **상대경로**로 연다.
 
