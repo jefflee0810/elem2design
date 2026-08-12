@@ -205,7 +205,36 @@ geometry 정규화가 필요한 이유: 모델이 가끔 `"height":"394"` 처럼
 
 ---
 
-## 7. 검증
+## 7. 결과 뷰어
+
+```bash
+source setup_env.sh
+python PIPELINE_NEW/serve_results.py --run <out-dir> --port 8610
+```
+
+- **목록**: 디자인별 final 썸네일 + turn 수 / 배치 수 / fallback. `wrap 의심 많은 순` 으로 정렬하면
+  깨진 샘플이 앞으로 온다.
+- **디자인 페이지**: final 렌더 + **text bbox 오버레이**, 텍스트 요소별 wrap 점검 표, 그리고 turn 마다
+  plan(layout_instruction·rationale) / 후보 N장 / judge 선택(초록 테두리) / 후보 원문.
+- bbox 오버레이 색: <span>파랑</span> 정상 · <span>빨강</span> wrap 의심 · <span>초록</span> GT 박스.
+
+### wrap 이 이상한 샘플을 찾는 법
+
+텍스트 요소마다 **예측 폭으로 다시 wrap 해서 줄 수가 늘었는지**를 본다. 큐레이션 GT 는 wrap 이
+원래 줄 구조를 그대로 재현하도록 만들어졌으므로, 줄 수가 늘었다는 것은 예측 폭이 GT 보다 좁다는
+뜻이다. 표의 `pred/GT` 열이 그 비율을 바로 보여준다.
+
+**run1(test 100개) 실측**: 텍스트 요소 439개 중 249개(56.7%)가 의심, 디자인 92/101 개가 하나 이상
+포함. 예측 폭 / GT 폭은 중앙값 0.94 로 치우침은 없지만 **10분위 0.50 / 90분위 1.51 로 산포가 크다**
+(44% 가 GT 보다 15% 이상 좁고, 31% 는 15% 이상 넓다).
+
+즉 wrap 자체의 버그가 아니라 **예측 폭의 오차가 wrap 을 통해 줄 수 오차로 증폭되는** 구조다. wrap 이
+없으면 폭이 틀려도 글자는 원래 줄에 남고 가로로만 넘치지만, wrap 에서는 줄이 늘어 세로로 밀리고
+이웃 요소와 겹친다.
+
+---
+
+## 8. 검증
 
 ```bash
 python PIPELINE_NEW/smoke.py --stage prompt      # GPU·서버 불필요
@@ -228,7 +257,7 @@ python PIPELINE_NEW/smoke.py --stage judge       # judge 서버 필요
 
 ---
 
-## 8. 알아둘 것 (전부 실측으로 확인한 함정)
+## 9. 알아둘 것 (전부 실측으로 확인한 함정)
 
 1. **요소 자산은 `render_image[index]` 다.** `ele_{index}.png` 가 아니다 — index 0 이 `ele_1.png`,
    index 5 가 `ele_13.png` 인 식이다(`ele_N` 은 crello 의 원래 z-order). 200/200 디자인에서
