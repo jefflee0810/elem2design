@@ -238,6 +238,11 @@ h1,h2,h3{color:#fff;margin:14px 0 8px}
 .plan{background:#232329;border-radius:6px;padding:10px;margin:8px 0;white-space:pre-wrap}
 .muted{color:#999} .tag{background:#333;border-radius:3px;padding:1px 6px;margin-right:4px;font-size:11px}
 table{border-collapse:collapse;margin:8px 0} td,th{border:1px solid #333;padding:3px 8px;font-size:12px}
+.els{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.el{background:#232329;border-radius:5px;padding:6px;width:104px;text-align:center}
+.el img{max-width:92px;max-height:92px;background:#fff;border-radius:3px}
+.eltext{background:#fff;color:#111;border-radius:3px;padding:4px;height:92px;overflow:hidden;
+  font-size:10px;display:flex;align-items:center;justify-content:center;word-break:break-word}
 .big{display:flex;gap:14px;flex-wrap:wrap} .big img{max-width:46vw;max-height:70vh;background:#fff;border-radius:4px}
 pre{background:#232329;padding:8px;border-radius:4px;overflow-x:auto;font-size:11px}
 """
@@ -337,6 +342,7 @@ def design_html(run: Run, did: str) -> bytes:
                    f"<span class='tag'>judge: {esc(judge.get('mode'))} → cand {judge.get('chosen')}</span>"
                    f"<span class='tag'>coverage {[c.get('coverage') for c in cmeta.get('candidates',[])]}</span>"
                    f"{'<span class=tag>repairs ' + esc(plan.get('repairs')) + '</span>' if plan.get('repairs') else ''}</div>")
+        out.append(_group_elements_html(did, meta, tp.get("elements") or []))
         out.append(f"<div class='plan'><b>layout_instruction</b>\n{esc(tp.get('layout_instruction',''))}</div>")
         r = tp.get("rationale") or {}
         if any(r.values()):
@@ -364,6 +370,25 @@ def design_html(run: Run, did: str) -> bytes:
             out.append(f"<div class='muted'>judge: <pre>{esc(jraw[:400])}</pre></div>")
         out.append("</div>")
     return page(did, "".join(out))
+
+
+def _group_elements_html(did, meta, element_ids) -> str:
+    """The assets this turn is actually placing -- images as thumbnails, text as its string."""
+    texts = meta.get("render_text") or []
+    cells = []
+    for i in element_ids:
+        if i >= len(texts):
+            continue
+        if texts[i] == "":
+            cells.append(
+                f"<div class='el'><img loading='lazy' src='/asset/{did}/{i}'>"
+                f"<div class='muted'>el {i}</div></div>")
+        else:
+            body = html.escape(texts[i]).replace("\n", "<br>")
+            cells.append(
+                f"<div class='el'><div class='eltext'>{body}</div>"
+                f"<div class='muted'>el {i} · text</div></div>")
+    return f"<div class='els'>{''.join(cells)}</div>" if cells else ""
 
 
 def _load(p, default):
@@ -404,6 +429,14 @@ def make_handler(run: Run):
                                       design_html(run, u.path[3:].strip("/")))
                 if u.path.startswith("/bbox/"):
                     return self._send(200, "image/png", run.bbox_png(u.path[6:].strip("/")))
+                if u.path.startswith("/asset/"):
+                    did, _, idx = u.path[7:].strip("/").partition("/")
+                    paths = run.meta(did).get("asset_paths") or []
+                    i = int(idx)
+                    if not (0 <= i < len(paths)) or not os.path.exists(paths[i]):
+                        return self._send(404, "text/plain", b"no asset")
+                    with open(paths[i], "rb") as fh:
+                        return self._send(200, "image/png", fh.read())
                 if u.path.startswith("/img/"):
                     rel = urllib.parse.unquote(u.path[5:])
                     full = os.path.realpath(os.path.join(run.root, rel))

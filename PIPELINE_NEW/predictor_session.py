@@ -120,6 +120,11 @@ class PredictorSession:
                top_p: float = 0.95, max_new_tokens: int = 2048):
         from llava.mm_utils import tokenizer_image_token
 
+        if temperature <= 0 and n > 1:
+            # HF rejects num_return_sequences>1 without sampling, and n greedy samples would be
+            # identical anyway -- collapse rather than crash mid-run.
+            print(f"[predictor] temperature=0 -> sampling disabled, using n=1 instead of {n}")
+            n = 1
         user_text, image_paths = self._build_turn(turn_plan, target_ids)
         turn_tensors = [self._tensor(p) for p in image_paths]
 
