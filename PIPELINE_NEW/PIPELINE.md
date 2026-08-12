@@ -151,10 +151,18 @@ predictor 양쪽     element 0: kind=image, asset=<image>
       judge_prompt.txt     judge_raw.txt        judge.json
       canvas.png           선택본 = 다음 turn 의 입력
     turn_01/ ...
+    plans.md         turn 별 plan 을 한눈에 (layout_instruction·rationale 포함)
     prediction.txt   final.png   log.json
 ```
 
-turn 별 렌더가 `cand_*.png` / `canvas.png` 로 남아 진행 과정을 그대로 볼 수 있다.
+turn 별 렌더가 `cand_*.png` / `canvas.png` 로 남아 진행 과정을 그대로 볼 수 있고,
+step 별 plan 은 `plans.md` 하나만 열면 된다.
+
+> `--out-dir` 은 내부에서 절대경로로 바꾼다. canvas 경로가 HTTP 로 planner·judge 에 전달되는데
+> 그 프로세스들은 cwd 가 달라서, 상대경로면 `FileNotFoundError` 가 나고 turn 1 부터 계속
+> **강제 fallback** 으로 흘러간다(디자인은 "완성"되지만 planner 는 한 번도 안 돈다). 지금은
+> 전송 전에 파일 존재를 확인해 즉시 실패시키고, fallback 이 걸리면 콘솔에 `[PLANNER FALLBACK]`
+> 이 찍힌다.
 
 ---
 

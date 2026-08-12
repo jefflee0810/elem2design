@@ -88,6 +88,33 @@ def gt_text_attrs(record) -> dict:
     return out
 
 
+def _plans_md(record, log, out_dir) -> str:
+    """One readable file with every turn's plan, so the run can be reviewed without opening N jsons."""
+    out = [f"# {record.design_id}  ({record.canvas_width}x{record.canvas_height}, "
+           f"{len(record.element_ids)} elements)\n"]
+    for entry in log:
+        t = entry["turn"]
+        try:
+            plan = json.load(open(os.path.join(out_dir, f"turn_{t:02d}", "planner_plan.json")))
+        except Exception:
+            continue
+        tp, forced = plan["turn_plan"], plan.get("forced")
+        out.append(f"\n## turn {t:02d} — group {tp['group_id']} · {tp['role']}"
+                   f"{'  **[PLANNER FALLBACK]**' if forced else ''}\n")
+        out.append(f"- elements: {tp['elements']}  → placed {entry['placed']}, "
+                   f"remaining {entry['remaining']}")
+        out.append(f"- chosen candidate {entry['chosen']} ({entry['judge_mode']}), "
+                   f"coverage {entry['coverage']}")
+        if plan.get("repairs"):
+            out.append(f"- repairs: {plan['repairs']}")
+        out.append(f"\n**layout_instruction**\n\n> {tp['layout_instruction']}\n")
+        r = tp.get("rationale") or {}
+        for k in ("why_this_group", "why_now", "why_this_layout"):
+            if r.get(k):
+                out.append(f"- *{k}*: {r[k]}")
+    return "\n".join(out) + "\n"
+
+
 def run_design(record, session_factory, planner: PlannerClient, judge: JudgeClient,
                args, out_dir: str) -> dict:
     t_start = time.time()
@@ -119,6 +146,12 @@ def run_design(record, session_factory, planner: PlannerClient, judge: JudgeClie
             user_text, images = pr.planner_first_turn(record)
         else:
             user_text, images = pr.planner_continue_turn(record, remaining, canvas_path)
+        missing = [p for p in images if not os.path.exists(p)]
+        if missing:
+            raise RuntimeError(
+                f"turn {turn}: {len(missing)} planner image(s) missing, first={missing[0]!r}. "
+                "Paths are resolved by the planner server process, so they must be absolute."
+            )
         planner_turns.append({"user_text": user_text, "images": images})
         _write(os.path.join(tdir, "planner_prompt.txt"), user_text)
         _dump(os.path.join(tdir, "planner_images.json"), images)
@@ -216,8 +249,10 @@ def run_design(record, session_factory, planner: PlannerClient, judge: JudgeClie
             "filled": best.filled, "remaining": len(remaining),
             "seconds": round(time.time() - t0, 1),
         })
+        flag = "  [PLANNER FALLBACK]" if forced else (f"  [retry x{retries}]" if retries else "")
         print(f"  turn {turn:02d}  group {plan['group_id']} {plan['role']:<20} "
-              f"elems={target} chosen={chosen}({jinfo.get('mode')}) remaining={len(remaining)}")
+              f"elems={target} chosen={chosen}({jinfo.get('mode')}) "
+              f"remaining={len(remaining)}{flag}")
 
         if stalled >= 2 and remaining:
             forced_e = min(remaining)
@@ -225,6 +260,7 @@ def run_design(record, session_factory, planner: PlannerClient, judge: JudgeClie
             fallbacks += 1
             print(f"  turn {turn:02d}  no progress twice; dropping element {forced_e}")
 
+    _write(os.path.join(out_dir, "plans.md"), _plans_md(record, log, out_dir))
     _write(os.path.join(out_dir, "prediction.txt"), pred_accum)
     final = render_prediction(pred_accum, record)
     final.save(os.path.join(out_dir, "final.png"))
@@ -260,6 +296,10 @@ def main():
     ap.add_argument("--no-wait", action="store_true", help="skip the server readiness poll")
     args = ap.parse_args()
 
+    # Absolute, always: canvas paths are handed to the planner/judge over HTTP and those run in
+    # other processes with a different cwd. A relative --out-dir makes every continuation turn fail
+    # with FileNotFoundError inside the server, which the loop then papers over with a forced plan.
+    args.out_dir = os.path.abspath(args.out_dir)
     os.makedirs(args.out_dir, exist_ok=True)
     intent = json.load(open(args.intention_map)) if args.intention_map else None
     records = design_data.load_records(args.split, args.ids, intention_map=intent)
