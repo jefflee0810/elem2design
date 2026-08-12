@@ -212,12 +212,14 @@ source setup_env.sh
 python PIPELINE_NEW/serve_results.py --run <out-dir> --port 8610
 ```
 
-- **목록**: 디자인별 final 썸네일 + turn 수 / 배치 수 / fallback. `wrap 의심 많은 순` 으로 정렬하면
-  깨진 샘플이 앞으로 온다.
-- **디자인 페이지**: final 렌더 + **text bbox 오버레이**, 텍스트 요소별 wrap 점검 표, 그리고 turn 마다
+- **목록**: 디자인별 **GT | 예측** 썸네일 쌍 + turn 수 / 배치 수 / fallback. `wrap 의심 많은 순` 으로
+  정렬하면 깨진 샘플이 앞으로 온다.
+- **디자인 페이지**: **GT · final · text bbox 오버레이** 3단, 텍스트 요소별 wrap 점검 표, 그리고 turn 마다
   **그 group 의 요소 썸네일**(이미지는 자산, 텍스트는 문자열) / plan(layout_instruction·rationale) /
   후보 N장 / judge 선택(초록 테두리) / 후보 원문.
-- bbox 오버레이 색: <span>파랑</span> 정상 · <span>빨강</span> wrap 의심 · <span>초록</span> GT 박스.
+- bbox 오버레이 색: 파랑 정상 · 빨강 wrap 의심 · 초록 GT 박스.
+- GT 는 `/data2/jaeho/crello_images_revised/<id>/layer_4.png` — 모델이 학습한 바로 그 큐레이션
+  주석으로 렌더한 것이다. `crello_images` 의 원본이 아니다.
 
 ### predictor 샘플링 온도
 

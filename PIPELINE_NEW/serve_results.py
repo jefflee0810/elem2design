@@ -42,6 +42,8 @@ OVERFLOW_COLOR = (255, 60, 60)
 GT_COLOR = (60, 200, 90)
 
 CURATED = "/home/cvlab19/project/junhwan/POSTERGEN/DATA_GENERATION_PIPELINE/data/{split}_curated_final.json"
+# The GT render is the curated one -- the same annotation the models were trained against.
+GT_RENDER = "/data2/jaeho/crello_images_revised/{did}/layer_4.png"
 _GPT_ELE = re.compile(r'\{[^{}]*?"index"[^{}]*?\}')
 
 
@@ -226,7 +228,9 @@ CSS = """
 body{background:#141416;color:#ddd;font:13px/1.5 -apple-system,system-ui,sans-serif;margin:0;padding:16px}
 a{color:#6cf;text-decoration:none} a:hover{text-decoration:underline}
 h1,h2,h3{color:#fff;margin:14px 0 8px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.pair{display:flex;gap:5px;justify-content:center}
+.pair img{max-width:100%;max-height:150px}
 .card{background:#1e1e22;border-radius:6px;padding:8px;text-align:center}
 .card img{max-width:100%;max-height:170px;border-radius:3px;background:#fff}
 .bad{color:#f66;font-weight:600} .ok{color:#7d7}
@@ -243,7 +247,7 @@ table{border-collapse:collapse;margin:8px 0} td,th{border:1px solid #333;padding
 .el img{max-width:92px;max-height:92px;background:#fff;border-radius:3px}
 .eltext{background:#fff;color:#111;border-radius:3px;padding:4px;height:92px;overflow:hidden;
   font-size:10px;display:flex;align-items:center;justify-content:center;word-break:break-word}
-.big{display:flex;gap:14px;flex-wrap:wrap} .big img{max-width:46vw;max-height:70vh;background:#fff;border-radius:4px}
+.big{display:flex;gap:14px;flex-wrap:wrap} .big img{max-width:30vw;max-height:66vh;background:#fff;border-radius:4px}
 pre{background:#232329;padding:8px;border-radius:4px;overflow-x:auto;font-size:11px}
 """
 
@@ -275,8 +279,11 @@ def index_html(run: Run, sort: str) -> bytes:
             badge = f"<div class='bad'>wrap 의심 {rep['n_bad']}/{rep['n_text']}</div>"
         fb = s.get("fallbacks") or 0
         cards.append(
-            f"<div class='card'><a href='/d/{did}'>"
-            f"<img loading='lazy' src='/img/{did}/final.png'></a>"
+            f"<div class='card'><a href='/d/{did}'><div class='pair'>"
+            f"<div><img loading='lazy' src='/gt/{did}'><div class='muted' "
+            f"style='font-size:10px'>GT</div></div>"
+            f"<div><img loading='lazy' src='/img/{did}/final.png'><div class='muted' "
+            f"style='font-size:10px'>pred</div></div></div></a>"
             f"<div style='font-size:11px' class='muted'>{did[:12]}…</div>"
             f"<div>{s.get('turns','?')}턴 · {s.get('assigned','?')}/{s.get('n_elements','?')}</div>"
             f"{'<div class=bad>fallback ' + str(fb) + '</div>' if fb else ''}{badge}</div>"
@@ -303,7 +310,9 @@ def design_html(run: Run, did: str) -> bytes:
            f"fallback {s.get('fallbacks',0)} · {s.get('seconds','?')}s</div>",
            f"<div class='muted'>title: {esc(meta.get('title',''))}</div>"]
 
-    out.append("<h2>최종</h2><div class='big'>"
+    out.append("<h2>GT vs 결과</h2><div class='big'>"
+               f"<div><div class='muted'>GT (crello_images_revised)</div>"
+               f"<img src='/gt/{did}'></div>"
                f"<div><div class='muted'>final.png</div>"
                f"<img src='/img/{did}/final.png'></div>"
                f"<div><div class='muted'>text bbox "
@@ -429,6 +438,12 @@ def make_handler(run: Run):
                                       design_html(run, u.path[3:].strip("/")))
                 if u.path.startswith("/bbox/"):
                     return self._send(200, "image/png", run.bbox_png(u.path[6:].strip("/")))
+                if u.path.startswith("/gt/"):
+                    p = GT_RENDER.format(did=u.path[4:].strip("/"))
+                    if not os.path.exists(p):
+                        return self._send(404, "text/plain", b"no gt")
+                    with open(p, "rb") as fh:
+                        return self._send(200, "image/png", fh.read())
                 if u.path.startswith("/asset/"):
                     did, _, idx = u.path[7:].strip("/").partition("/")
                     paths = run.meta(did).get("asset_paths") or []
