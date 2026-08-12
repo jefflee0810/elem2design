@@ -280,6 +280,22 @@ python PIPELINE_NEW/smoke.py --stage judge       # judge 서버 필요
 
 ---
 
+## 8.5 실제 입력 확인
+
+`turn_NN/planner_prompt.txt` 는 **그 turn 의 새 user 메시지만** 저장한다. 모델이 실제로 받는 것은
+지금까지의 대화 전체다. 재구성해서 파일로 뽑으려면:
+
+```bash
+conda run -n e2d_junhwan python PIPELINE_NEW/dump_conversation.py --who planner \
+    --run <run> --design <id> --out PIPELINE_NEW/examples
+python PIPELINE_NEW/dump_conversation.py --who predictor --run <run> --design <id> --out ...
+```
+
+`PIPELINE_NEW/examples/` 에 `5a13faffd8141396fe9968a2` 예시가 들어 있다 (4 turn).
+planner 는 turn 마다 1561 → 4034 토큰, predictor 는 661 → 2216 토큰으로 누적된다.
+
+---
+
 ## 9. 알아둘 것 (전부 실측으로 확인한 함정)
 
 1. **요소 자산은 `render_image[index]` 다.** `ele_{index}.png` 가 아니다 — index 0 이 `ele_1.png`,

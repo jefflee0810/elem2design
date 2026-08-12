@@ -210,7 +210,7 @@ def main():
     ap.add_argument("--design-id", default=DEFAULT_ID)
     ap.add_argument("--n", type=int, default=3)
     ap.add_argument("--predictor-model",
-                    default="/data/jaeho/Llama-3.1-8B_group_planning_multiturn_discretized_final/checkpoint-2840")
+                    default="/data/jaeho/TRAINED_MODEL/Llama-3.1-8B_group_planning_multiturn_discretized_final/checkpoint-2840")
     ap.add_argument("--planner-url", default="http://127.0.0.1:18010")
     ap.add_argument("--judge-url", default="http://127.0.0.1:18011")
     a = ap.parse_args()

@@ -1,0 +1,207 @@
+========================================================================================
+PLANNER — 누적 multi-turn conversation (마지막 turn 입력)
+design 5a13faffd8141396fe9968a2   split test   canvas [1080, 1080]
+run /data/jaeho/jaeho/RESULTS/PIPELINE_TEST/run2
+========================================================================================
+
+planner 서버의 build_prompt() 결과다. system 메시지가 없는 raw <|im_start|> 문자열이고,
+<image> 는 이미 <|vision_start|><|image_pad|><|vision_end|> 로 치환돼 있다.
+<|image_pad|> 는 이미지당 1개로 보이지만 processor 가 패치 수만큼 펼친다.
+
+turn 별 누적 크기 (매 turn 이전 전체가 접두로 남는다)
+  turn        대화 turn        문자       토큰  placeholder
+  turn_00           1      7905     1561           26
+  turn_01           2     11903     2466           27
+  turn_02           3     15913     3371           28
+  turn_03           4     18732     4034           29
+
+이미지 29장 — placeholder 순서와 1:1 대응
+
+  [ 0]  element 0                  /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_0.png
+  [ 1]  element 1                  /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_6.png
+  [ 2]  element 2                  /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_14.png
+  [ 3]  element 3                  /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_11.png
+  [ 4]  element 4                  /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_12.png
+  [ 5]  element 8                  /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_20.png
+  [ 6]  element 9                  /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_13.png
+  [ 7]  element 10                 /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_7.png
+  [ 8]  element 11                 /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_22.png
+  [ 9]  element 12                 /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_19.png
+  [10]  element 13                 /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_10.png
+  [11]  element 14                 /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_1.png
+  [12]  element 15                 /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_4.png
+  [13]  element 16                 /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_8.png
+  [14]  element 17                 /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_15.png
+  [15]  element 18                 /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_3.png
+  [16]  element 19                 /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_5.png
+  [17]  element 20                 /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_21.png
+  [18]  element 21                 /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_2.png
+  [19]  element 22                 /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_23.png
+  [20]  element 23                 /data/jaeho/layout/crello_images/5a13faffd8141396fe9968a2/ele_9.png
+  [21]  reference                  /data2/jaeho/crello_images_revised/59f74378d8141396fe980103/layer_4.png
+  [22]  reference                  /data2/jaeho/crello_images_revised/589d7bcc95a7a863ddcc5551/layer_4.png
+  [23]  reference                  /data2/jaeho/crello_images_revised/589b24fd95a7a863ddcc4a28/layer_4.png
+  [24]  reference                  /data2/jaeho/crello_images_revised/5a2fea52d8141396fe9b58b3/layer_4.png
+  [25]  reference                  /data2/jaeho/crello_images_revised/589d7e0595a7a863ddcc55f5/layer_4.png
+  [26]  canvas (직전 turn 결과)        /data/jaeho/jaeho/RESULTS/PIPELINE_TEST/run2/5a13faffd8141396fe9968a2/turn_00/canvas.png
+  [27]  canvas (직전 turn 결과)        /data/jaeho/jaeho/RESULTS/PIPELINE_TEST/run2/5a13faffd8141396fe9968a2/turn_01/canvas.png
+  [28]  canvas (직전 turn 결과)        /data/jaeho/jaeho/RESULTS/PIPELINE_TEST/run2/5a13faffd8141396fe9968a2/turn_02/canvas.png
+
+----------------------------------------------------------------------------------------
+아래가 마지막 turn 에 모델이 실제로 받는 문자열 전체다 (가공 없음)
+----------------------------------------------------------------------------------------
+
+<|im_start|>user
+You are an expert sequential graphic-layout planner.
+
+[DOCUMENT TITLE]
+Christmas Offers | at Clarkland Mall
+
+[DOCUMENT INTENTION]
+Create a Christmas advertisement for Clarkland mall promoting their holiday offers.
+
+[CANVAS]
+width: 1080
+height: 1080
+
+[COMPLETE IMMUTABLE ELEMENT INVENTORY]
+Every element has an immutable integer ID. Image elements are represented by multimodal asset slots.
+{"element_id":0,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":1,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":2,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":3,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":4,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":5,"type":"text","text":"at Clarkland mall"}
+{"element_id":6,"type":"text","text":"Christmas"}
+{"element_id":7,"type":"text","text":"Offers"}
+{"element_id":8,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":9,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":10,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":11,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":12,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":13,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":14,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":15,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":16,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":17,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":18,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":19,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":20,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":21,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":22,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>{"element_id":23,"type":"image","source_asset":"image slot"} <|vision_start|><|image_pad|><|vision_end|>Assign every listed element exactly once across the conversation. Never omit, duplicate, invent, merge, or silently repair an element. Asset images are semantic inputs, not completed-layout evidence.
+
+[REFERENCE DESIGNS]<|vision_start|><|image_pad|><|vision_end|><|vision_start|><|image_pad|><|vision_end|><|vision_start|><|image_pad|><|vision_end|><|vision_start|><|image_pad|><|vision_end|><|vision_start|><|image_pad|><|vision_end|>The five images above are ordered by deterministic visual-structure similarity. Use them only as broad composition priors. Do not describe or identify them, copy hidden annotations, or output reference metadata.
+
+[TASK]
+Infer and return exactly one next dependency-ready group, not a plan for the complete design. The element inventory is the only source of target group membership and role; the title, intention, canvas, and reference designs provide context but do not reveal the target grouping.
+
+No target group, target execution metadata, target region, target layout, or privileged next-state render is supplied. Choose the group identifier, role, and member elements from observable element semantics and the current conversation state. Do not claim access to hidden annotations or expose future groups.
+
+A group must form one coherent unit that can be placed using a shared region, alignment system, and placement strategy. Prefer a back-most or dependency-ready unassigned group. Conversation order defines execution order; numeric group identifiers do not. Choose a non-negative group identifier not used by an earlier assistant response.
+
+Rationale guidance:
+- `why_this_group`: explain why the selected elements form one coherent, jointly placeable semantic unit.
+- `why_now`: explain why the group is dependency-ready now. On the first turn, prefer a structural or semantic anchor that does not depend on an earlier placement.
+- `why_this_layout`: justify the qualitative layout from the selected elements, canvas, current conversation state, and broad reference priors. Relate it to hierarchy, reading flow, readability, contrast, balance, whitespace, or occlusion avoidance where relevant.
+
+Each rationale field should normally be one sentence and must not exceed two sentences. Do not offer alternatives or describe the selected group as already rendered.
+
+`layout_instruction` must specify one decisive, executable action that adds only the selected group. Where relevant, describe qualitative region, alignment, anchoring, reading order, relative scale, spacing, whitespace, overlap, containment, crop or fit behavior, depth, typography, color, and contrast-sensitive placement. Never output bounding boxes, exact coordinates, normalized coordinates, pixel measurements, or position tokens.
+
+Mention every selected element at least once in `layout_instruction` using a descriptive reference such as `headline text (element 7)`. Grouped references such as `divider lines (elements 3, 4, 5)` are valid; numeric ranges are not. Any other referenced element ID must belong to a group from an earlier assistant response. Never mention a still-unassigned element ID.
+
+[CLOSED-SET GROUP ROLES]
+Choose exactly one label:
+- `background block`: the single base group that establishes the canvas or major full-design backdrop, such as a canvas-filling color, texture, pattern, photograph, illustration, or background scene. Exactly one group must use this role. If multiple elements jointly establish the canvas-wide foundation, place them together in that one background group.
+- `visual/hero block`: the primary semantic or focal visual, such as a dominant photograph, illustration, product, person, mascot, pictogram, or message-bearing icon. Do not use this role for small ornaments or purely decorative icons.
+- `title/headline block`: the attention-leading typographic hook, such as the main title, headline, slogan, tagline, or a subtitle within the dominant headline unit.
+- `content block`: information meant to be read or understood, such as body text, supporting copy, a quote, caption, description, date, time, venue, schedule, factual information, or non-promotional pricing. Exclude the dominant headline and brand, contact, action, or footer material.
+- `support block`: functional identity, response, or delivery material, such as a logo, sponsor mark, website, contact information, social handle, address, QR code, call-to-action, button, offer, discount, legal notice, credit, or footer. Classify it by function rather than visual size.
+- `decorative block`: non-content visual material used for composition or polish, such as an ornament, border, divider, frame, accent shape, sticker, pattern, or small non-message-bearing icon.
+
+[STRICT OUTPUT CONTRACT]
+Return exactly one valid JSON object and nothing else. Do not use Markdown.
+
+The top-level object must contain exactly `turn_plan`. `turn_plan` must contain exactly `group_id`, `role`, `elements`, `rationale`, and `layout_instruction`. `rationale` must contain exactly `why_this_group`, `why_now`, and `why_this_layout`. List member element IDs once each in ascending numerical order. Do not output any extra field.
+<|im_end|>
+<|im_start|>assistant
+{"turn_plan": {"group_id": 0, "role": "background block", "elements": [0], "rationale": {"why_this_group": "The background asset forms one independently placeable canvas-wide visual unit.", "why_now": "It establishes the first structural and contrast anchor for the sequential composition.", "why_this_layout": "Because the canvas has no existing visual anchor, a canvas-filling foundation creates a coherent visual context while retaining readable regions for later content."}, "layout_instruction": "Fit the background scene image (element 0) to cover the canvas, preserve its important visual content, and avoid unintended empty borders."}}<|im_end|>
+<|im_start|>user
+Continue the same sequential planning conversation. Prior assistant responses in the conversation are already validated and immutable.
+
+[CURRENT CANVAS AFTER PREVIOUS TURNS]<|vision_start|><|image_pad|><|vision_end|>The image above is the cumulative canvas after every previously planned group has been rendered. Treat all visible placements as fixed context. Plan the next group relative to this current canvas without moving, resizing, regrouping, or reassigning any previously planned element.
+
+[REMAINING IMMUTABLE ELEMENT INVENTORY]
+{"element_id":1,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":2,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":3,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":4,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":5,"type":"text","text":"at Clarkland mall"}
+{"element_id":6,"type":"text","text":"Christmas"}
+{"element_id":7,"type":"text","text":"Offers"}
+{"element_id":8,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":9,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":10,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":11,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":12,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":13,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":14,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":15,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":16,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":17,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":18,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":19,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":20,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":21,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":22,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":23,"type":"image","source_asset":"supplied in the first turn"}
+
+Choose exactly one dependency-ready group containing one or more remaining elements. Do not reuse an element from an earlier assistant response, invent an element, or expose more than the single next group. Conversation order defines execution order; numeric group identifiers do not. Choose a non-negative group identifier that has not appeared in an earlier assistant response.
+
+Choose exactly one role label: `background block`, `visual/hero block`, `title/headline block`, `content block`, `support block`, or `decorative block`.
+
+Return exactly one valid JSON object and nothing else. The top-level object must contain exactly `turn_plan`. `turn_plan` must contain exactly `group_id`, `role`, `elements`, `rationale`, and `layout_instruction`. `rationale` must contain exactly `why_this_group`, `why_now`, and `why_this_layout`. List member element identifiers once each in ascending numerical order. Do not use Markdown or output any extra field.
+
+Stop only when no element remains after the current response; otherwise wait for the next continuation request.
+<|im_end|>
+<|im_start|>assistant
+{"turn_plan": {"group_id": 1, "role": "decorative block", "elements": [14], "rationale": {"why_this_group": "The star pattern image forms a single texture layer that adds visual polish to the background without carrying semantic content.", "why_now": "It is placed second to establish the background texture and visual context before the main content is added.", "why_this_layout": "The pattern is distributed across the entire canvas to create a festive atmosphere while maintaining a dark enough base for future text contrast."}, "layout_instruction": "Tile the star pattern image (element 14) across the entire canvas, ensuring the stars are scattered evenly to create a subtle, festive texture over the solid blue background."}}<|im_end|>
+<|im_start|>user
+Continue the same sequential planning conversation. Prior assistant responses in the conversation are already validated and immutable.
+
+[CURRENT CANVAS AFTER PREVIOUS TURNS]<|vision_start|><|image_pad|><|vision_end|>The image above is the cumulative canvas after every previously planned group has been rendered. Treat all visible placements as fixed context. Plan the next group relative to this current canvas without moving, resizing, regrouping, or reassigning any previously planned element.
+
+[REMAINING IMMUTABLE ELEMENT INVENTORY]
+{"element_id":1,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":2,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":3,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":4,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":5,"type":"text","text":"at Clarkland mall"}
+{"element_id":6,"type":"text","text":"Christmas"}
+{"element_id":7,"type":"text","text":"Offers"}
+{"element_id":8,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":9,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":10,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":11,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":12,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":13,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":15,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":16,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":17,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":18,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":19,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":20,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":21,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":22,"type":"image","source_asset":"supplied in the first turn"}
+{"element_id":23,"type":"image","source_asset":"supplied in the first turn"}
+
+Choose exactly one dependency-ready group containing one or more remaining elements. Do not reuse an element from an earlier assistant response, invent an element, or expose more than the single next group. Conversation order defines execution order; numeric group identifiers do not. Choose a non-negative group identifier that has not appeared in an earlier assistant response.
+
+Choose exactly one role label: `background block`, `visual/hero block`, `title/headline block`, `content block`, `support block`, or `decorative block`.
+
+Return exactly one valid JSON object and nothing else. The top-level object must contain exactly `turn_plan`. `turn_plan` must contain exactly `group_id`, `role`, `elements`, `rationale`, and `layout_instruction`. `rationale` must contain exactly `why_this_group`, `why_now`, and `why_this_layout`. List member element identifiers once each in ascending numerical order. Do not use Markdown or output any extra field.
+
+Stop only when no element remains after the current response; otherwise wait for the next continuation request.
+<|im_end|>
+<|im_start|>assistant
+{"turn_plan": {"group_id": 2, "role": "visual/hero block", "elements": [1, 2, 3, 4, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23], "rationale": {"why_this_group": "These elements form a cohesive, scattered arrangement of Christmas-themed illustrations that function as a unified decorative frame surrounding the central text area.", "why_now": "This group is placed third to establish the decorative frame and negative space, creating the visual context and boundaries for the central text block.", "why_this_layout": "The illustrations are distributed around the periphery to create a festive border, leaving the center clear for the upcoming headline text while maintaining visual balance."}, "layout_instruction": "Arrange the Christmas illustrations (elements 1, 2, 3, 4, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23) in a scattered, overlapping pattern around the edges of the canvas, ensuring they form a decorative frame that leaves the central area open for text."}}<|im_end|>
+<|im_start|>user
+Continue the same sequential planning conversation. Prior assistant responses in the conversation are already validated and immutable.
+
+[CURRENT CANVAS AFTER PREVIOUS TURNS]<|vision_start|><|image_pad|><|vision_end|>The image above is the cumulative canvas after every previously planned group has been rendered. Treat all visible placements as fixed context. Plan the next group relative to this current canvas without moving, resizing, regrouping, or reassigning any previously planned element.
+
+[REMAINING IMMUTABLE ELEMENT INVENTORY]
+{"element_id":5,"type":"text","text":"at Clarkland mall"}
+{"element_id":6,"type":"text","text":"Christmas"}
+{"element_id":7,"type":"text","text":"Offers"}
+
+Choose exactly one dependency-ready group containing one or more remaining elements. Do not reuse an element from an earlier assistant response, invent an element, or expose more than the single next group. Conversation order defines execution order; numeric group identifiers do not. Choose a non-negative group identifier that has not appeared in an earlier assistant response.
+
+Choose exactly one role label: `background block`, `visual/hero block`, `title/headline block`, `content block`, `support block`, or `decorative block`.
+
+Return exactly one valid JSON object and nothing else. The top-level object must contain exactly `turn_plan`. `turn_plan` must contain exactly `group_id`, `role`, `elements`, `rationale`, and `layout_instruction`. `rationale` must contain exactly `why_this_group`, `why_now`, and `why_this_layout`. List member element identifiers once each in ascending numerical order. Do not use Markdown or output any extra field.
+
+Stop only when no element remains after the current response; otherwise wait for the next continuation request.
+<|im_end|>
+<|im_start|>assistant

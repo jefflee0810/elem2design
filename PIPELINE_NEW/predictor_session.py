@@ -31,7 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import prompt_render as pr  # noqa: E402
 
 REPO_ROOT = "/home/cvlab19/project/jaeho/elem2design"
-DEFAULT_MODEL = "/data/jaeho/Llama-3.1-8B_group_planning_multiturn_discretized_final/checkpoint-2840"
+DEFAULT_MODEL = "/data/jaeho/TRAINED_MODEL/Llama-3.1-8B_group_planning_multiturn_discretized_final/checkpoint-2840"
 
 
 def load_predictor(model_path: str = DEFAULT_MODEL, model_base: str | None = None):
