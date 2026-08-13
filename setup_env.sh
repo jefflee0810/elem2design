@@ -56,7 +56,7 @@ export WANDB_PROJECT="${WANDB_PROJECT:-elem2design}"
 
 # ---------------------------------------------------------------- 렌더러 플래그
 # wrap-to-fit 은 이제 렌더러 기본값(ON)이다 — 큐레이션 데이터가 그걸 전제로 만들어졌기 때문.
-# EXTRA_FONTS / APPLY_OPACITY 는 여전히 기본 OFF. 자세한 내용: RENDERER.md
+# EXTRA_FONTS / APPLY_OPACITY 는 렌더러 기본 OFF 이고 프로파일에서 켠다. 자세한 내용: RENDERER.md
 unset OPENCOLE_EXTRA_FONTS OPENCOLE_APPLY_OPACITY OPENCOLE_WRAP_TEXT
 case "$E2D_PROFILE" in
     original|infer)
@@ -66,6 +66,8 @@ case "$E2D_PROFILE" in
     curated)
         # 새 데이터(*_curated_final.json + crello_images_revised)로 학습/추론
         export OPENCOLE_EXTRA_FONTS=1
+        # opacity 는 crello 원본에 충실하게 ON. 학습 캔버스는 OFF 로 렌더됐으니 RENDERER.md 참고
+        export OPENCOLE_APPLY_OPACITY=1
         ;;
     curation)
         export OPENCOLE_EXTRA_FONTS=1

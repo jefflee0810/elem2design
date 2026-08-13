@@ -14,6 +14,11 @@ so inference has to render the same way or the model is looking at a different p
 trained on. `OPENCOLE_EXTRA_FONTS` is the easy one to miss: without it five font families fall back
 to Montserrat and the text simply looks different.
 
+`OPENCOLE_APPLY_OPACITY` is now pinned ON by request, which is the one flag that does NOT match the
+canvases above. Only 1.2% of crello elements have a non-unit opacity, so the two renderings differ
+on few designs -- but they do differ, and the honest fix is to re-render the training canvases with
+opacity on before trusting a checkpoint trained against them.
+
 These are SET, not defaulted, on purpose. `setup_env.sh` exports the flags per profile, and the
 profile a user happens to source (`original` sets neither of these the way we need) would otherwise
 silently win. `values()` is logged into run_config.json so the run records what it actually used.
@@ -25,8 +30,9 @@ import os
 REQUIRED = {
     "OPENCOLE_WRAP_TEXT": "1",
     "OPENCOLE_EXTRA_FONTS": "1",
+    "OPENCOLE_APPLY_OPACITY": "1",
 }
-UNSET = ("OPENCOLE_APPLY_OPACITY",)
+UNSET = ()
 
 
 def pin() -> dict:
