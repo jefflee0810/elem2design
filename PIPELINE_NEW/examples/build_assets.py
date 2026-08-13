@@ -34,7 +34,6 @@ A = {}
 A["gt"] = uri(GT, 560)
 A["final"] = uri(f"{D}/final.png", 560)
 
-# a readable sample of the supplied element assets, labelled by element id
 picks = [0, 14, 1, 3, 9, 17, 21, 23]
 A["elements"] = [{"id": i, "src": uri(meta["asset_paths"][i], 190)} for i in picks]
 A["refs"] = [uri(f"/data2/jaeho/crello_images_revised/{r}/layer_4.png", 190)
@@ -46,15 +45,26 @@ for t in sorted(x for x in os.listdir(D) if x.startswith("turn_")):
     plan = json.load(open(f"{td}/planner_plan.json"))["turn_plan"]
     judge = json.load(open(f"{td}/judge.json"))
     cm = json.load(open(f"{td}/cand_meta.json"))
+    # the assets this turn is actually asked to place; text elements have no image
+    group = []
+    for idx in plan["elements"]:
+        if meta["render_text"][idx]:
+            group.append({"id": idx, "text": meta["render_text"][idx]})
+        else:
+            group.append({"id": idx, "src": uri(meta["asset_paths"][idx], 130)})
+    raw = ""
+    if os.path.exists(f"{td}/judge_raw.txt"):
+        raw = open(f"{td}/judge_raw.txt").read().strip()
     A["turns"].append({
         "name": t,
         "plan": plan,
         "judge": judge,
+        "judge_raw": raw,
         "distinct": cm.get("distinct"),
+        "group": group,
         "canvas": uri(f"{td}/canvas.png", 460),
         "cands": [uri(f"{td}/cand_{k}.png", 330) for k in range(3)],
         "planner_prompt": open(f"{td}/planner_prompt.txt").read(),
-        "planner_raw": open(f"{td}/planner_raw.txt").read(),
         "predictor_prompt": open(f"{td}/predictor_prompt.txt").read(),
         "accepted": open(f"{td}/accepted.txt").read(),
         "n_planner_img": len(json.load(open(f"{td}/planner_images.json"))),
@@ -65,4 +75,6 @@ A["meta"] = {k: meta[k] for k in ("design_id", "canvas", "n_elements", "title", 
                                   "render_text", "image_element_ids", "reference_ids")}
 json.dump(A, open(OUT, "w"))
 print(f"assets -> {OUT}  ({os.path.getsize(OUT)/1e6:.1f} MB)")
-print(f"turns {len(A['turns'])}, elements {len(A['elements'])}, refs {len(A['refs'])}")
+for t in A["turns"]:
+    n_img = sum(1 for g in t["group"] if "src" in g)
+    print(f"  {t['name']}: group assets {len(t['group'])} (이미지 {n_img}) | judge_raw {len(t['judge_raw'])}자")
