@@ -9,10 +9,10 @@ OUT = "/home/cvlab19/project/jaeho/elem2design/PIPELINE_NEW/examples/pipeline_de
 
 PLANNER_TOK = [(0, 7905, 1561, 26), (1, 11903, 2466, 27), (2, 15913, 3371, 28), (3, 18732, 4034, 29)]
 PRED_TOK = [(0, 2778, 661, 27), (1, 3773, 882, 29), (2, 5785, 1446, 49), (3, 8757, 2216, 50)]
-ROLE_KO = {"background block": "배경", "decorative block": "장식",
-           "visual/hero block": "주요 비주얼", "title/headline block": "제목"}
-WHY_KO = {"why_this_group": "왜 이 묶음인가", "why_now": "왜 지금인가",
-          "why_this_layout": "왜 이 배치인가"}
+ROLE_EN = {"background block": "Background", "decorative block": "Decoration",
+           "visual/hero block": "Hero visuals", "title/headline block": "Headline"}
+WHY_EN = {"why_this_group": "why this group", "why_now": "why now",
+          "why_this_layout": "why this layout"}
 
 
 def esc(s):
@@ -194,26 +194,26 @@ S.append(f"""
 <section>{rail("00", "t0")}
   <div class="eyebrow">PIPELINE_NEW · planner ▸ predictor ▸ judge</div>
   <h1>Four Turns to a Poster</h1>
-  <p class="lede">디자인 하나를 한 번에 만들지 않는다. planner 가 다음 그룹 하나만 계획하고,
-    predictor 가 그것을 세 번 예측하고, judge 가 하나를 고른다. 선택된 캔버스가 다음 turn 의
-    입력이 되어 세 모델이 서로의 결과를 보며 진행한다.</p>
+  <p class="lede">A design is not laid out in one shot. The planner commits to a single group,
+    the predictor places it three times, the judge keeps one. The kept canvas becomes the next
+    turn's input, so all three models work from what the others just did.</p>
   <div class="row">
     <span class="tag p">planner · Qwen3-VL-8B + LoRA</span>
     <span class="tag d">predictor · LLaVA-Llama-3.1-8B</span>
     <span class="tag j">judge · Qwen3.5-9B</span>
   </div>
   <div class="cols c2" style="margin-top:4px">
-    <div class="card"><header><h3>입력 — 요소와 의도</h3></header>
+    <div class="card"><header><h3>Input — assets and intent</h3></header>
       <p style="font-size:13.5px;color:var(--muted);margin-bottom:9px">
         {esc(M['title'])}<br>{esc(M['intention'])}</p>
       <div class="thumbs">{''.join(
         f'<div class="thumb"><img src="{e["src"]}" alt="element {e["id"]}"><div class="cap">el {e["id"]}</div></div>'
         for e in A['elements'][:6])}</div>
       <p style="font-size:12.5px;color:var(--muted);margin-top:9px">
-        요소 {M['n_elements']}개 (이미지 {len(M['image_element_ids'])} · 텍스트 3) ·
-        캔버스 {M['canvas'][0]}×{M['canvas'][1]}</p>
+        {M['n_elements']} elements ({len(M['image_element_ids'])} image · 3 text) ·
+        canvas {M['canvas'][0]}×{M['canvas'][1]}</p>
     </div>
-    <div class="card"><header><h3>출력 — 4 turn 뒤</h3></header>
+    <div class="card"><header><h3>Output — four turns later</h3></header>
       <div class="shot"><img src="{A['final']}" alt="final render"></div>
     </div>
   </div>
@@ -221,38 +221,38 @@ S.append(f"""
 
 S.append(f"""
 <section>{rail("01")}
-  <div class="eyebrow">한 turn 안에서</div>
-  <h2>계획하고, 세 번 그리고, 고른다</h2>
-  <p class="lede">turn 마다 이 다섯 단계가 반복된다. 마지막에 선택된 캔버스가 다음 turn 의
-    planner 와 predictor 양쪽 입력으로 되돌아간다.</p>
+  <div class="eyebrow">Inside one turn</div>
+  <h2>Plan it, draw it three times, keep one</h2>
+  <p class="lede">Every turn runs these five steps. The canvas chosen at the end goes back in
+    as input to both the planner and the predictor.</p>
   <div class="flow">
     <div class="step"><div class="n">01</div><div class="t" style="color:var(--planner)">planner</div>
-      <div class="s">남은 요소 중 <b>그룹 하나</b>를 골라 역할·근거·배치 지시를 낸다</div></div>
+      <div class="s">Picks <b>one group</b> from what is left, with a role, a rationale and a placement instruction</div></div>
     <div class="arrow">▸</div>
     <div class="step"><div class="n">02</div><div class="t" style="color:var(--predictor)">predictor ×3</div>
-      <div class="s">그 그룹의 좌표·폰트·색을 세 번 샘플링</div></div>
+      <div class="s">Samples that group's boxes, fonts and colours three times</div></div>
     <div class="arrow">▸</div>
     <div class="step"><div class="n">03</div><div class="t">render ×3</div>
-      <div class="s">누적 예측을 skia 로 렌더</div></div>
+      <div class="s">Renders each cumulative prediction with skia</div></div>
     <div class="arrow">▸</div>
     <div class="step"><div class="n">04</div><div class="t" style="color:var(--judge)">judge</div>
-      <div class="s">요소를 다 배치한 후보들 중 계획에 맞는 하나</div></div>
+      <div class="s">Of the candidates that placed every element, the one that fits the plan</div></div>
     <div class="arrow">▸</div>
     <div class="step"><div class="n">05</div><div class="t">canvas</div>
-      <div class="s">다음 turn 의 입력</div></div>
+      <div class="s">Input to the next turn</div></div>
   </div>
   <div class="cols c2" style="margin-top:4px">
-    <div class="card"><header><h3>planner 가 turn 0 에 받는 것</h3></header>
+    <div class="card"><header><h3>What the planner receives at turn 0</h3></header>
       {pane(A['turns'][0]['planner_prompt'][:1400])}
       <p style="font-size:12.5px;color:var(--muted);margin-top:7px">
-        이미지 {A['turns'][0]['n_planner_img']}장 — 요소 자산 전체 + 검색된 참조 5장</p>
+        {A['turns'][0]['n_planner_img']} images — every element asset plus 5 retrieved references</p>
     </div>
-    <div class="card"><header><h3>검색된 참조 디자인 5장</h3></header>
+    <div class="card"><header><h3>Five retrieved reference designs</h3></header>
       <div class="thumbs">{''.join(
         f'<div class="thumb"><img src="{r}" alt="reference {i+1}"><div class="cap">ref {i+1}</div></div>'
         for i, r in enumerate(A['refs']))}</div>
-      <p class="note" style="margin-top:11px">참조는 유사 디자인 Top-5. planner 는 이걸 보고
-        구도를 참고하지만 요소는 이 디자인의 것만 쓴다.</p>
+      <p class="note" style="margin-top:11px">The references are the top-5 nearest designs. The
+        planner borrows their composition, never their elements.</p>
     </div>
   </div>
 </section>""")
@@ -264,39 +264,39 @@ for i, t in enumerate(A["turns"]):
     identical = mode == "identical_candidates"
     els = plan["elements"]
     els_s = (", ".join(str(x) for x in els) if len(els) <= 8
-             else f"{els[0]}, {els[1]}, … , {els[-1]}  ({len(els)}개)")
+             else f"{els[0]}, {els[1]}, … , {els[-1]}  ({len(els)} total)")
     rat = plan.get("rationale") or {}
-    why = "".join(f'<div><b>{WHY_KO.get(k, k)}</b><span>{esc(v)}</span></div>'
+    why = "".join(f'<div><b>{WHY_EN.get(k, k)}</b><span>{esc(v)}</span></div>'
                   for k, v in rat.items() if v)
     cands = "".join(
         f'<div class="cand{" pick" if k == chosen and not identical else ""}">'
         f'<img src="{c}" alt="candidate {k}">'
-        f'<div class="cap"><span>cand {k}</span><span>{"채택" if k == chosen else ""}</span></div></div>'
+        f'<div class="cap"><span>cand {k}</span><span>{"kept" if k == chosen else ""}</span></div></div>'
         for k, c in enumerate(t["cands"]))
     if identical:
-        jbody = ('<p style="font-size:13px;color:var(--muted)">후보 3개가 완전히 동일해서 '
-                 'judge 를 호출하지 않았다. 요소가 하나뿐이라 세 번 샘플링해도 같은 배치가 나왔다.</p>')
+        jbody = ('<p style="font-size:13px;color:var(--muted)">All three candidates came out identical, so '
+                 'the judge was never called — with a single element, three samples agree.</p>')
     else:
         jbody = (pane(t["judge_raw"], "sm") +
                  f'<p style="font-size:12.5px;color:var(--muted);margin-top:7px">'
-                 f'judge 는 후보를 1 부터 센다 — <span class="mono">choice {chosen+1}</span> 이 '
-                 f'코드의 <span class="mono">cand {chosen}</span>. 서로 다른 후보 {t["distinct"]}개.</p>')
+                 f'The judge counts candidates from 1 — its <span class="mono">choice {chosen+1}</span> is '
+                 f'<span class="mono">cand {chosen}</span> in the code. {t["distinct"]} distinct candidates.</p>')
     S.append(f"""
 <section>{rail(f"turn {i}")}
   <div class="eyebrow">turn {i} · group {plan['group_id']} · {esc(plan['role'])}</div>
-  <h2>{esc(ROLE_KO.get(plan['role'], plan['role']))} — element {esc(els_s)}</h2>
-  <div class="strip"><div class="lbl">이 turn 에 배치할 요소 {len(t['group'])}개</div>
+  <h2>{esc(ROLE_EN.get(plan['role'], plan['role']))} — element {esc(els_s)}</h2>
+  <div class="strip"><div class="lbl">{len(t['group'])} elements this turn places</div>
     <div class="thumbs">{group_thumbs(t['group'])}</div></div>
   <div class="cols c3">
     <div class="card planner"><header><span class="dot"></span><h3>planner</h3></header>
       <p style="font-size:13px;margin-bottom:4px">{esc(plan['layout_instruction'][:300])}</p>
       <div class="why">{why}</div>
     </div>
-    <div class="card predictor"><header><span class="dot"></span><h3>predictor · 후보 3</h3></header>
+    <div class="card predictor"><header><span class="dot"></span><h3>predictor · 3 candidates</h3></header>
       <div class="cands">{cands}</div>
       {pane(t['accepted'][:340], "sm")}
     </div>
-    <div class="card judge"><header><span class="dot"></span><h3>judge → 다음 캔버스</h3></header>
+    <div class="card judge"><header><span class="dot"></span><h3>judge → next canvas</h3></header>
       {jbody}
       <div class="shot" style="margin-top:9px"><img src="{t['canvas']}" alt="canvas after turn {i}"></div>
     </div>
@@ -310,52 +310,54 @@ rows = "".join(
     for p, d in zip(PLANNER_TOK, PRED_TOK))
 S.append(f"""
 <section>{rail("02")}
-  <div class="eyebrow">대화는 쌓인다</div>
-  <h2>turn 3 을 답할 때 앞의 세 turn 을 전부 다시 본다</h2>
-  <p class="lede">두 모델 모두 매 turn 이전 대화 전체를 접두로 갖는다. 이미지도 함께 쌓여서,
-    k 번째 <span class="mono">&lt;image&gt;</span> 자리에 k 번째 이미지가 대화 전체에 걸쳐 대응한다.</p>
+  <div class="eyebrow">The conversation accumulates</div>
+  <h2>Answering turn 3 means reading all three earlier turns again</h2>
+  <p class="lede">Both models carry the whole prior conversation as a prefix. The images stack
+    with it, so the k-th <span class="mono">&lt;image&gt;</span> slot binds to the k-th image across
+    the entire conversation.</p>
   <div class="cols c2">
     <div class="card">
       <table>
-        <tr><th>turn</th><th>대화 turn</th><th style="color:var(--planner)">planner 토큰</th>
-            <th style="color:var(--planner)">이미지</th>
-            <th style="color:var(--predictor)">predictor 토큰</th>
-            <th style="color:var(--predictor)">이미지</th></tr>
+        <tr><th>turn</th><th>conv. turns</th><th style="color:var(--planner)">planner tokens</th>
+            <th style="color:var(--planner)">images</th>
+            <th style="color:var(--predictor)">predictor tokens</th>
+            <th style="color:var(--predictor)">images</th></tr>
         {rows}
       </table>
-      <p class="note" style="margin-top:12px">predictor 의 이미지가 turn 2 에서 29 → 49 로 뛰는 것은
-        그 turn 이 이미지 요소 19개를 한꺼번에 배치하기 때문이다.</p>
+      <p class="note" style="margin-top:12px">The predictor's image count jumps 29 → 49 at turn 2
+        because that turn places 19 image elements at once.</p>
     </div>
-    <div class="card"><header><h3>predictor 가 turn 3 에 실제로 받는 문자열 (끝부분)</h3></header>
+    <div class="card"><header><h3>The string the predictor actually receives at turn 3 (tail)</h3></header>
       {pane(A['turns'][3]['predictor_prompt'][-850:])}
       <p class="note" style="margin-top:10px">
-        저장된 <span class="mono">predictor_prompt.txt</span> 는 그 turn 의 새 메시지만 담는다.
-        모델이 받는 것은 앞 turn 전체가 붙은 8,757자다.</p>
+        The saved <span class="mono">predictor_prompt.txt</span> holds only that turn's new message.
+        What the model gets is 8,757 characters with every earlier turn attached.</p>
     </div>
   </div>
-  <p class="note">채택된 후보만 히스토리에 들어간다 — 버려진 두 후보와 judge 의 판단은 남지 않는다.
-    그래서 predictor 는 자기가 확정한 배치만 기억한다.</p>
+  <p class="note">Only the kept candidate enters the history — the two discarded ones and the
+    judge's verdict leave no trace, so the predictor remembers only what it committed to.</p>
 </section>""")
 
 S.append(f"""
 <section>{rail("03")}
-  <div class="eyebrow">결과</div>
-  <h2>4 turn 뒤의 캔버스와 정답</h2>
+  <div class="eyebrow">Result</div>
+  <h2>The canvas after four turns, next to the target</h2>
   <div class="cols c2">
-    <div class="card"><header><h3>파이프라인 출력</h3></header>
+    <div class="card"><header><h3>Pipeline output</h3></header>
       <div class="shot"><img src="{A['final']}" alt="pipeline output"></div></div>
-    <div class="card"><header><h3>GT — 큐레이션된 정답 렌더</h3></header>
+    <div class="card"><header><h3>Ground truth — the curated render</h3></header>
       <div class="shot"><img src="{A['gt']}" alt="ground truth"></div></div>
   </div>
-  <p class="note">요소 24개를 모두 배치했고 그룹 구성과 순서도 GT 와 같은 구조를 따랐다.
-    남는 차이는 텍스트 블록의 크기와 위치 — 이 파이프라인에서 가장 자주 어긋나는 지점이다.</p>
+  <p class="note">All 24 elements were placed, and the grouping and order follow the same
+    structure as the ground truth. What differs is the size and position of the text block — the
+    thing this pipeline gets wrong most often.</p>
 </section>""")
 
 body = "\n".join(S) + f"""
 <footer>
   design <span class="mono">{esc(M['design_id'])}</span> · test split ·
   run <span class="mono">PIPELINE_TEST/run2</span><br>
-  모든 이미지와 프롬프트, judge 출력은 실제 실행 산출물이며 재구성하거나 손대지 않았다.
+  Every image, prompt and judge verdict here is a real run artifact, reproduced untouched.
 </footer>"""
 
 open(OUT, "w").write(f'<title>Four Turns to a Poster</title>\n<style>{CSS}</style>\n{body}\n')
