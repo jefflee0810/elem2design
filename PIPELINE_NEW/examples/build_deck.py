@@ -96,6 +96,15 @@ p{margin:0; max-width:66ch}
   padding:10px 12px; font:11.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
   white-space:pre-wrap; word-break:break-word; max-height:210px; overflow:auto; color:var(--ink)}
 .pane.sm{max-height:150px}
+.pane.full{font-size:9.5px; line-height:1.42; padding:9px 11px; max-height:none}
+.pane.two{column-count:2; column-gap:16px; column-rule:1px solid var(--rule)}
+.pane.three{column-count:3; column-gap:16px; column-rule:1px solid var(--rule)}
+.c64{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@media (max-width:1000px){.c64{grid-template-columns:1fr}}
+.plabel{display:flex; justify-content:space-between; align-items:baseline; gap:8px;
+  font:600 10.5px/1 ui-monospace,monospace; letter-spacing:.07em; color:var(--muted);
+  text-transform:uppercase; margin-bottom:7px}
+.plabel em{font-style:normal; text-transform:none; letter-spacing:0}
 
 img{display:block; max-width:100%; border-radius:5px}
 .shot{background:var(--sunken); border:1px solid var(--rule); border-radius:8px; padding:5px}
@@ -161,10 +170,10 @@ a{color:var(--planner)}
 :focus-visible{outline:2px solid var(--planner); outline-offset:2px}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 
-/* one plate per page when printed to PDF; the page is sized to the tallest plate (1135px)
+/* one plate per page when printed to PDF; the page is sized to the tallest plate (1324px)
    and panes expand, because a PDF reader cannot scroll a clipped code block */
 @media print{
-  @page{size:1500px 1160px; margin:0}
+  @page{size:1500px 1350px; margin:0}
   html,body{background:#FFFFFF}
   body{scroll-snap-type:none}
   section{min-height:0; height:auto; break-after:page; page-break-after:always;
@@ -270,21 +279,51 @@ S.append(f"""
     <div class="step"><div class="n">05</div><div class="t">canvas</div>
       <div class="s">Input to the next turn</div></div>
   </div>
-  <div class="cols c2" style="margin-top:4px">
-    <div class="card"><header><h3>What the planner receives at turn 0</h3></header>
-      {pane(A['turns'][0]['planner_prompt'][:1400])}
-      <p style="font-size:12.5px;color:var(--muted);margin-top:7px">
-        {A['turns'][0]['n_planner_img']} images — every element asset plus 5 retrieved references</p>
-    </div>
-    <div class="card"><header><h3>Five retrieved reference designs</h3></header>
-      <div class="thumbs">{''.join(
-        f'<div class="thumb"><img src="{r}" alt="reference {i+1}"><div class="cap">ref {i+1}</div></div>'
-        for i, r in enumerate(A['refs']))}</div>
-      <p class="note" style="margin-top:11px">The references are the top-5 nearest designs. The
-        planner borrows their composition, never their elements.</p>
-    </div>
+  <div class="card" style="margin-top:4px"><header><h3>Five retrieved reference designs</h3></header>
+    <div class="thumbs">{''.join(
+      f'<div class="thumb"><img src="{r}" alt="reference {i+1}"><div class="cap">ref {i+1}</div></div>'
+      for i, r in enumerate(A['refs']))}</div>
+    <p class="note" style="margin-top:11px">The references are the top-5 nearest designs, retrieved
+      before the run. The planner borrows their composition, never their elements — they are the
+      last 5 of the {A['turns'][0]['n_planner_img']} images it receives on turn 0.</p>
   </div>
 </section>""")
+
+def prompt_plate(num, who, cls, title, lede, first, cont, first_note, cont_note,
+                 first_cls="three", cont_cls="two"):
+    def block(label, text, note, pcls):
+        return f"""
+    <div class="card {cls}"><header><span class="dot"></span><h3>{label}</h3></header>
+      <div class="plabel"><span>{len(text)} chars · {len(text.splitlines())} lines</span>
+        <em>{note}</em></div>
+      {pane(text, "full " + pcls)}
+    </div>"""
+    return f"""
+<section>{rail(num)}
+  <div class="eyebrow">{who} input</div>
+  <h2>{title}</h2>
+  <p class="lede">{lede}</p>
+  {block("turn 0 — first turn", first, first_note, first_cls)}
+  {block("turn 3 — continuation", cont, cont_note, cont_cls)}
+</section>"""
+
+
+S.append(prompt_plate(
+    "planner", "planner", "planner",
+    "What the planner is asked",
+    "The first turn carries the whole brief — title, intention, canvas, every element, five "
+    "references. Continuation turns drop all of it and send only the current canvas plus what is "
+    "left, because the earlier turns are still in the conversation.",
+    A["turns"][0]["planner_prompt"], A["turns"][3]["planner_prompt"],
+    "26 &lt;image&gt; slots", "1 &lt;image&gt; — the canvas"))
+
+S.append(prompt_plate(
+    "predictor", "predictor", "predictor",
+    "What the predictor is asked",
+    "The predictor is handed the planner's group verbatim — role, rationale and instruction — and "
+    "asked for that group only. It never chooses what to place, just where.",
+    A["turns"][0]["predictor_prompt"], A["turns"][3]["predictor_prompt"],
+    "27 &lt;image&gt; slots", "1 canvas + this group"))
 
 for i, t in enumerate(A["turns"]):
     plan = t["plan"]
