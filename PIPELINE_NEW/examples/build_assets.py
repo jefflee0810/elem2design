@@ -36,6 +36,11 @@ A["final"] = uri(f"{D}/final.png", 560)
 
 picks = [0, 14, 1, 3, 9, 17, 21, 23]
 A["elements"] = [{"id": i, "src": uri(meta["asset_paths"][i], 190)} for i in picks]
+# the complete inventory handed to the pipeline, in element order
+A["all_elements"] = [
+    ({"id": i, "text": t} if t else {"id": i, "src": uri(meta["asset_paths"][i], 150)})
+    for i, t in enumerate(meta["render_text"])
+]
 A["refs"] = [uri(f"/data2/jaeho/crello_images_revised/{r}/layer_4.png", 190)
              for r in meta["reference_ids"]]
 

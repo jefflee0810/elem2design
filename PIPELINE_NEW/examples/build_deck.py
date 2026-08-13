@@ -105,6 +105,10 @@ img{display:block; max-width:100%; border-radius:5px}
   object-fit:contain}
 .thumb .cap{font:10.5px/1.3 ui-monospace,monospace; color:var(--muted); margin-top:3px}
 .thumb.txt{width:auto; max-width:220px}
+.inv{display:flex; flex-wrap:wrap; gap:9px}
+.inv .thumb{width:104px}
+.inv .thumb.txt{width:auto; max-width:200px}
+.inv .thumb.txt .box{min-height:74px}
 .thumb.txt .box{background:var(--sunken); border:1px dashed var(--rule); border-radius:5px;
   padding:9px 11px; font:13px/1.35 system-ui,sans-serif; color:var(--ink); min-height:52px;
   display:flex; align-items:center}
@@ -217,6 +221,31 @@ S.append(f"""
       <div class="shot"><img src="{A['final']}" alt="final render"></div>
     </div>
   </div>
+</section>""")
+
+S.append(f"""
+<section>{rail("assets")}
+  <div class="eyebrow">Input inventory</div>
+  <h2>All {M['n_elements']} elements, exactly as the pipeline receives them</h2>
+  <p class="lede">The planner sees every one of these on turn 0 and decides which belong together.
+    Image assets arrive as transparent PNGs, shown here composited on white the way the model gets
+    them; text elements arrive as strings, with no image at all.</p>
+  <div class="strip"><div class="lbl">
+    {len(M['image_element_ids'])} image assets &nbsp;·&nbsp; 3 text strings &nbsp;·&nbsp;
+    canvas {M['canvas'][0]}×{M['canvas'][1]}</div>
+    <div class="inv">{''.join(
+      (f'<div class="thumb"><img src="{e["src"]}" alt="element {e["id"]}">'
+       f'<div class="cap">el {e["id"]}</div></div>') if "src" in e else
+      (f'<div class="thumb txt"><div class="box">{esc(e["text"])}</div>'
+       f'<div class="cap">el {e["id"]} · text</div></div>')
+      for e in A['all_elements'])}</div></div>
+  <p class="note">Element ids are the pipeline's own numbering and carry no ordering — element 0 is
+    the background here, but in most designs it is not. Working out what each asset actually is,
+    from the picture alone, is the planner's job.</p>
+  <p class="note">A few tiles look almost blank — el 4 and el 14 among them. They are not broken
+    thumbnails: those assets are white ink on transparency, and flattening them onto white is what
+    erases them. The model is handed the same blank square. Across the training set this happens to
+    <b>9.9%</b> of element assets.</p>
 </section>""")
 
 S.append(f"""
