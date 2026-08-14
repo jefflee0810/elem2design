@@ -18,7 +18,7 @@ with sync_playwright() as pw:
     pg.goto("file://" + SRC, wait_until="load")
     pg.wait_for_timeout(1500)                       # let the 51 data-URI images decode
     pg.emulate_media(media="print", color_scheme="light")
-    pg.pdf(path=DST, width="1500px", height="1350px",
+    pg.pdf(path=DST, width="1500px", height="1215px",
            print_background=True, prefer_css_page_size=True,
            margin={"top": "0", "bottom": "0", "left": "0", "right": "0"})
     b.close()

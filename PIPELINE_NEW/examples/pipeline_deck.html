@@ -146,10 +146,10 @@ a{color:var(--planner)}
 :focus-visible{outline:2px solid var(--planner); outline-offset:2px}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 
-/* one plate per page when printed to PDF; the page is sized to the tallest plate (1324px)
+/* one plate per page when printed to PDF; the page is sized to the tallest plate (1187px)
    and panes expand, because a PDF reader cannot scroll a clipped code block */
 @media print{
-  @page{size:1500px 1350px; margin:0}
+  @page{size:1500px 1215px; margin:0}
   html,body{background:#FFFFFF}
   body{scroll-snap-type:none}
   section{min-height:0; height:auto; break-after:page; page-break-after:always;
@@ -236,13 +236,13 @@ a{color:var(--planner)}
 
 <section><div class="rail "><div class="num">planner</div><div class="band"></div></div>
   <div class="eyebrow">planner input</div>
-  <h2>What the planner is asked</h2>
-  <p class="lede">The first turn carries the whole brief — title, intention, canvas, every element, five references. Continuation turns drop all of it and send only the current canvas plus what is left, because the earlier turns are still in the conversation.</p>
+  <h2>What the planner is asked — first turn</h2>
+  <p class="lede">The opening turn carries the whole brief: title, intention, canvas, every element as a JSON line with its own image slot, five references, and the output contract. It is sent once.</p>
   
-    <div class="card planner"><header><span class="dot"></span><h3>turn 0 — first turn</h3></header>
-      <div class="plabel"><span>6948 chars · 81 lines</span>
-        <em>26 &lt;image&gt; slots</em></div>
-      <pre class="pane full three">You are an expert sequential graphic-layout planner.
+  <div class="card planner"><header><span class="dot"></span><h3>turn 0 — the full brief</h3></header>
+    <div class="plabel"><span>6948 chars · 81 lines</span>
+      <em>26 &lt;image&gt; slots</em></div>
+    <pre class="pane full three">You are an expert sequential graphic-layout planner.
 
 [DOCUMENT TITLE]
 Christmas Offers | at Clarkland Mall
@@ -324,12 +324,114 @@ Return exactly one valid JSON object and nothing else. Do not use Markdown.
 
 The top-level object must contain exactly `turn_plan`. `turn_plan` must contain exactly `group_id`, `role`, `elements`, `rationale`, and `layout_instruction`. `rationale` must contain exactly `why_this_group`, `why_now`, and `why_this_layout`. List member element IDs once each in ascending numerical order. Do not output any extra field.
 </pre>
-    </div>
+  </div>
   
-    <div class="card planner"><header><span class="dot"></span><h3>turn 3 — continuation</h3></header>
-      <div class="plabel"><span>1727 chars · 19 lines</span>
-        <em>1 &lt;image&gt; — the canvas</em></div>
-      <pre class="pane full two">Continue the same sequential planning conversation. Prior assistant responses in the conversation are already validated and immutable.
+</section>
+
+<section><div class="rail "><div class="num">planner</div><div class="band"></div></div>
+  <div class="eyebrow">planner input</div>
+  <h2>What the planner is asked — continuations</h2>
+  <p class="lede">After the first turn the brief is never repeated: it is still in the conversation. Each continuation sends the current canvas and the elements still unassigned, and nothing else.</p>
+  
+  <div class="card planner"><header><span class="dot"></span><h3>turn 1 — continuation</h3></header>
+    <div class="plabel"><span>3261 chars · 39 lines</span>
+      <em>1 &lt;image&gt; — the canvas</em></div>
+    <pre class="pane full two">Continue the same sequential planning conversation. Prior assistant responses in the conversation are already validated and immutable.
+
+[CURRENT CANVAS AFTER PREVIOUS TURNS]
+&lt;image&gt;
+
+The image above is the cumulative canvas after every previously planned group has been rendered. Treat all visible placements as fixed context. Plan the next group relative to this current canvas without moving, resizing, regrouping, or reassigning any previously planned element.
+
+[REMAINING IMMUTABLE ELEMENT INVENTORY]
+{&quot;element_id&quot;:1,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:2,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:3,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:4,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:5,&quot;type&quot;:&quot;text&quot;,&quot;text&quot;:&quot;at Clarkland mall&quot;}
+{&quot;element_id&quot;:6,&quot;type&quot;:&quot;text&quot;,&quot;text&quot;:&quot;Christmas&quot;}
+{&quot;element_id&quot;:7,&quot;type&quot;:&quot;text&quot;,&quot;text&quot;:&quot;Offers&quot;}
+{&quot;element_id&quot;:8,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:9,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:10,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:11,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:12,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:13,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:14,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:15,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:16,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:17,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:18,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:19,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:20,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:21,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:22,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:23,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+
+Choose exactly one dependency-ready group containing one or more remaining elements. Do not reuse an element from an earlier assistant response, invent an element, or expose more than the single next group. Conversation order defines execution order; numeric group identifiers do not. Choose a non-negative group identifier that has not appeared in an earlier assistant response.
+
+Choose exactly one role label: `background block`, `visual/hero block`, `title/headline block`, `content block`, `support block`, or `decorative block`.
+
+Return exactly one valid JSON object and nothing else. The top-level object must contain exactly `turn_plan`. `turn_plan` must contain exactly `group_id`, `role`, `elements`, `rationale`, and `layout_instruction`. `rationale` must contain exactly `why_this_group`, `why_now`, and `why_this_layout`. List member element identifiers once each in ascending numerical order. Do not use Markdown or output any extra field.
+
+Stop only when no element remains after the current response; otherwise wait for the next continuation request.
+</pre>
+  </div>
+  <div class="card planner"><header><span class="dot"></span><h3>turn 2 — continuation</h3></header>
+    <div class="plabel"><span>3184 chars · 38 lines</span>
+      <em>1 &lt;image&gt; — the canvas</em></div>
+    <pre class="pane full two">Continue the same sequential planning conversation. Prior assistant responses in the conversation are already validated and immutable.
+
+[CURRENT CANVAS AFTER PREVIOUS TURNS]
+&lt;image&gt;
+
+The image above is the cumulative canvas after every previously planned group has been rendered. Treat all visible placements as fixed context. Plan the next group relative to this current canvas without moving, resizing, regrouping, or reassigning any previously planned element.
+
+[REMAINING IMMUTABLE ELEMENT INVENTORY]
+{&quot;element_id&quot;:1,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:2,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:3,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:4,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:5,&quot;type&quot;:&quot;text&quot;,&quot;text&quot;:&quot;at Clarkland mall&quot;}
+{&quot;element_id&quot;:6,&quot;type&quot;:&quot;text&quot;,&quot;text&quot;:&quot;Christmas&quot;}
+{&quot;element_id&quot;:7,&quot;type&quot;:&quot;text&quot;,&quot;text&quot;:&quot;Offers&quot;}
+{&quot;element_id&quot;:8,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:9,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:10,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:11,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:12,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:13,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:15,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:16,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:17,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:18,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:19,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:20,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:21,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:22,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+{&quot;element_id&quot;:23,&quot;type&quot;:&quot;image&quot;,&quot;source_asset&quot;:&quot;supplied in the first turn&quot;}
+
+Choose exactly one dependency-ready group containing one or more remaining elements. Do not reuse an element from an earlier assistant response, invent an element, or expose more than the single next group. Conversation order defines execution order; numeric group identifiers do not. Choose a non-negative group identifier that has not appeared in an earlier assistant response.
+
+Choose exactly one role label: `background block`, `visual/hero block`, `title/headline block`, `content block`, `support block`, or `decorative block`.
+
+Return exactly one valid JSON object and nothing else. The top-level object must contain exactly `turn_plan`. `turn_plan` must contain exactly `group_id`, `role`, `elements`, `rationale`, and `layout_instruction`. `rationale` must contain exactly `why_this_group`, `why_now`, and `why_this_layout`. List member element identifiers once each in ascending numerical order. Do not use Markdown or output any extra field.
+
+Stop only when no element remains after the current response; otherwise wait for the next continuation request.
+</pre>
+  </div>
+  
+</section>
+
+<section><div class="rail "><div class="num">planner</div><div class="band"></div></div>
+  <div class="eyebrow">planner input</div>
+  <h2>The last continuation, and what is left of the brief</h2>
+  <p class="lede">By turn 3 only the three text elements remain, so the inventory the planner is handed is three lines long. Everything else it needs is behind it in the conversation.</p>
+  
+  <div class="card planner"><header><span class="dot"></span><h3>turn 3 — continuation</h3></header>
+    <div class="plabel"><span>1727 chars · 19 lines</span>
+      <em>1 &lt;image&gt; — the canvas</em></div>
+    <pre class="pane full ">Continue the same sequential planning conversation. Prior assistant responses in the conversation are already validated and immutable.
 
 [CURRENT CANVAS AFTER PREVIOUS TURNS]
 &lt;image&gt;
@@ -349,18 +451,19 @@ Return exactly one valid JSON object and nothing else. The top-level object must
 
 Stop only when no element remains after the current response; otherwise wait for the next continuation request.
 </pre>
-    </div>
+  </div>
+  
 </section>
 
 <section><div class="rail "><div class="num">predictor</div><div class="band"></div></div>
   <div class="eyebrow">predictor input</div>
-  <h2>What the predictor is asked</h2>
-  <p class="lede">The predictor is handed the planner's group verbatim — role, rationale and instruction — and asked for that group only. It never chooses what to place, just where.</p>
+  <h2>What the predictor is asked — first turn and the first continuation</h2>
+  <p class="lede">The predictor is handed the planner's group verbatim — role, rationale, instruction — and asked for that group only. Turn 0 also carries the full element inventory and the five references; later turns carry the canvas and this group's own assets.</p>
   
-    <div class="card predictor"><header><span class="dot"></span><h3>turn 0 — first turn</h3></header>
-      <div class="plabel"><span>2416 chars · 59 lines</span>
-        <em>27 &lt;image&gt; slots</em></div>
-      <pre class="pane full three">You are the group-wise layout Predict Agent for a complete graphic design.
+  <div class="card predictor"><header><span class="dot"></span><h3>turn 0 — first turn</h3></header>
+    <div class="plabel"><span>2416 chars · 59 lines</span>
+      <em>27 image(s) this turn</em></div>
+    <pre class="pane full three">You are the group-wise layout Predict Agent for a complete graphic design.
 
 [CANVAS]
 Width: 1080 px
@@ -420,12 +523,101 @@ current group:
 
 Now predict the current group elements: element 0: kind=image, asset=&lt;image&gt;
 </pre>
-    </div>
+  </div>
+  <div class="card predictor"><header><span class="dot"></span><h3>turn 1 — continuation</h3></header>
+    <div class="plabel"><span>880 chars · 18 lines</span>
+      <em>2 image(s) this turn</em></div>
+    <pre class="pane full ">current canvas state: &lt;image&gt;.
+
+current group:
+{
+  &quot;group_id&quot;: 1,
+  &quot;role&quot;: &quot;decorative block&quot;,
+  &quot;elements&quot;: [
+    14
+  ],
+  &quot;rationale&quot;: {
+    &quot;why_this_group&quot;: &quot;The star pattern image forms a single texture layer that adds visual polish to the background without carrying semantic content.&quot;,
+    &quot;why_now&quot;: &quot;It is placed second to establish the background texture and visual context before the main content is added.&quot;,
+    &quot;why_this_layout&quot;: &quot;The pattern is distributed across the entire canvas to create a festive atmosphere while maintaining a dark enough base for future text contrast.&quot;
+  },
+  &quot;layout_instruction&quot;: &quot;Tile the star pattern image (element 14) across the entire canvas, ensuring the stars are scattered evenly to create a subtle, festive texture over the solid blue background.&quot;
+}
+
+Now predict the current group elements: element 14: kind=image, asset=&lt;image&gt;
+</pre>
+  </div>
   
-    <div class="card predictor"><header><span class="dot"></span><h3>turn 3 — continuation</h3></header>
-      <div class="plabel"><span>1242 chars · 22 lines</span>
-        <em>1 canvas + this group</em></div>
-      <pre class="pane full two">current canvas state: &lt;image&gt;.
+</section>
+
+<section><div class="rail "><div class="num">predictor</div><div class="band"></div></div>
+  <div class="eyebrow">predictor input</div>
+  <h2>What the predictor is asked — the remaining continuations</h2>
+  <p class="lede">Every continuation opens with the canvas as it stands, then the group to place. The group block is the planner's JSON copied through untouched.</p>
+  
+  <div class="card predictor"><header><span class="dot"></span><h3>turn 2 — continuation</h3></header>
+    <div class="plabel"><span>1896 chars · 54 lines</span>
+      <em>20 image(s) this turn</em></div>
+    <pre class="pane full two">current canvas state: &lt;image&gt;.
+
+current group:
+{
+  &quot;group_id&quot;: 2,
+  &quot;role&quot;: &quot;visual/hero block&quot;,
+  &quot;elements&quot;: [
+    1,
+    2,
+    3,
+    4,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23
+  ],
+  &quot;rationale&quot;: {
+    &quot;why_this_group&quot;: &quot;These elements form a cohesive, scattered arrangement of Christmas-themed illustrations that function as a unified decorative frame surrounding the central text area.&quot;,
+    &quot;why_now&quot;: &quot;This group is placed third to establish the decorative frame and negative space, creating the visual context and boundaries for the central text block.&quot;,
+    &quot;why_this_layout&quot;: &quot;The illustrations are distributed around the periphery to create a festive border, leaving the center clear for the upcoming headline text while maintaining visual balance.&quot;
+  },
+  &quot;layout_instruction&quot;: &quot;Arrange the Christmas illustrations (elements 1, 2, 3, 4, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23) in a scattered, overlapping pattern around the edges of the canvas, ensuring they form a decorative frame that leaves the central area open for text.&quot;
+}
+
+Now predict the current group elements: element 1: kind=image, asset=&lt;image&gt;
+element 2: kind=image, asset=&lt;image&gt;
+element 3: kind=image, asset=&lt;image&gt;
+element 4: kind=image, asset=&lt;image&gt;
+element 8: kind=image, asset=&lt;image&gt;
+element 9: kind=image, asset=&lt;image&gt;
+element 10: kind=image, asset=&lt;image&gt;
+element 11: kind=image, asset=&lt;image&gt;
+element 12: kind=image, asset=&lt;image&gt;
+element 13: kind=image, asset=&lt;image&gt;
+element 15: kind=image, asset=&lt;image&gt;
+element 16: kind=image, asset=&lt;image&gt;
+element 17: kind=image, asset=&lt;image&gt;
+element 18: kind=image, asset=&lt;image&gt;
+element 19: kind=image, asset=&lt;image&gt;
+element 20: kind=image, asset=&lt;image&gt;
+element 21: kind=image, asset=&lt;image&gt;
+element 22: kind=image, asset=&lt;image&gt;
+element 23: kind=image, asset=&lt;image&gt;
+</pre>
+  </div>
+  <div class="card predictor"><header><span class="dot"></span><h3>turn 3 — continuation</h3></header>
+    <div class="plabel"><span>1242 chars · 22 lines</span>
+      <em>1 image(s) this turn</em></div>
+    <pre class="pane full ">current canvas state: &lt;image&gt;.
 
 current group:
 {
@@ -448,7 +640,204 @@ Now predict the current group elements: element 5: kind=text, text=&quot;at Clar
 element 6: kind=text, text=&quot;Christmas&quot;
 element 7: kind=text, text=&quot;Offers&quot;
 </pre>
-    </div>
+  </div>
+  
+</section>
+
+<section><div class="rail "><div class="num">judge</div><div class="band"></div></div>
+  <div class="eyebrow">judge input</div>
+  <h2>What the judge is asked — turn 2</h2>
+  <p class="lede">The judge sees the plan, the canvas as it stood before the turn, and the candidates — never the coordinates. It ranks on five criteria in order, and is told explicitly not to penalise a candidate for elements that have not been placed yet.</p>
+  
+  <div class="card judge"><header><span class="dot"></span><h3>turn 2 — group 2</h3></header>
+    <div class="plabel"><span>3625 chars · 101 lines</span>
+      <em>3 distinct candidates</em></div>
+    <pre class="pane full three">You are a strict graphic-layout referee.
+
+One layout group has just been placed on a design canvas. You will see several candidate canvases
+that differ ONLY in how this one group was placed. Everything already on the canvas before this turn
+is identical in every candidate. Choose the candidate that best executes the plan below.
+
+[CANVAS]
+width: 1080
+height: 1080
+
+[THE GROUP THE DESIGNER WAS ASKED TO PLACE]
+{
+  &quot;group_id&quot;: 2,
+  &quot;role&quot;: &quot;visual/hero block&quot;,
+  &quot;elements&quot;: [
+    1,
+    2,
+    3,
+    4,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23
+  ],
+  &quot;rationale&quot;: {
+    &quot;why_this_group&quot;: &quot;These elements form a cohesive, scattered arrangement of Christmas-themed illustrations that function as a unified decorative frame surrounding the central text area.&quot;,
+    &quot;why_now&quot;: &quot;This group is placed third to establish the decorative frame and negative space, creating the visual context and boundaries for the central text block.&quot;,
+    &quot;why_this_layout&quot;: &quot;The illustrations are distributed around the periphery to create a festive border, leaving the center clear for the upcoming headline text while maintaining visual balance.&quot;
+  },
+  &quot;layout_instruction&quot;: &quot;Arrange the Christmas illustrations (elements 1, 2, 3, 4, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23) in a scattered, overlapping pattern around the edges of the canvas, ensuring they form a decorative frame that leaves the central area open for text.&quot;
+}
+
+[ELEMENTS IN THIS GROUP]
+element 1: kind=image, asset=&lt;image&gt;
+element 2: kind=image, asset=&lt;image&gt;
+element 3: kind=image, asset=&lt;image&gt;
+element 4: kind=image, asset=&lt;image&gt;
+element 8: kind=image, asset=&lt;image&gt;
+element 9: kind=image, asset=&lt;image&gt;
+element 10: kind=image, asset=&lt;image&gt;
+element 11: kind=image, asset=&lt;image&gt;
+element 12: kind=image, asset=&lt;image&gt;
+element 13: kind=image, asset=&lt;image&gt;
+element 15: kind=image, asset=&lt;image&gt;
+element 16: kind=image, asset=&lt;image&gt;
+element 17: kind=image, asset=&lt;image&gt;
+element 18: kind=image, asset=&lt;image&gt;
+element 19: kind=image, asset=&lt;image&gt;
+element 20: kind=image, asset=&lt;image&gt;
+element 21: kind=image, asset=&lt;image&gt;
+element 22: kind=image, asset=&lt;image&gt;
+element 23: kind=image, asset=&lt;image&gt;
+
+[CANVAS BEFORE THIS TURN]
+&lt;image&gt;
+
+[CANDIDATE 1]
+&lt;image&gt;
+
+[CANDIDATE 2]
+&lt;image&gt;
+
+[CANDIDATE 3]
+&lt;image&gt;
+
+
+[HOW TO JUDGE]
+Apply these in order. A later criterion only breaks ties among candidates that are equal on the
+earlier ones.
+
+1. Instruction fidelity — does the placement do what `layout_instruction` actually says: the region
+   it names, the anchoring, the reading order, the relative scale?
+2. Completeness — is every element of this group actually visible: not cropped off an edge, not
+   collapsed to a sliver, not hidden behind something else?
+3. Non-destruction — does it leave the content that was already on the canvas intact, rather than
+   covering, crowding, or fighting it?
+4. Legibility — is text readable: enough contrast against what is behind it, not overlapping other
+   text, not sitting on a busy part of an image?
+5. Composition — alignment to a shared edge or axis, consistent spacing, balance, sensible
+   whitespace.
+
+Judge ONLY this group&#x27;s placement. The design is being built one group at a time, so empty regions
+are expected — never penalise a candidate for elements that have not been placed yet.
+
+If two candidates are genuinely indistinguishable, pick the lower number.
+
+[OUTPUT]
+Return exactly one JSON object and nothing else. No Markdown, no explanation outside the JSON.
+
+{&quot;choice&quot;: &lt;integer from 1 to 3&gt;, &quot;reason&quot;: &quot;&lt;one short sentence&gt;&quot;}
+</pre>
+  </div>
+  
+</section>
+
+<section><div class="rail "><div class="num">judge</div><div class="band"></div></div>
+  <div class="eyebrow">judge input</div>
+  <h2>What the judge is asked — turn 3</h2>
+  <p class="lede">The same referee prompt, rebuilt for the headline group. Only the plan, the element list and the images change; the criteria and the output contract are fixed.</p>
+  
+  <div class="card judge"><header><span class="dot"></span><h3>turn 3 — group 3</h3></header>
+    <div class="plabel"><span>2971 chars · 69 lines</span>
+      <em>3 distinct candidates</em></div>
+    <pre class="pane full three">You are a strict graphic-layout referee.
+
+One layout group has just been placed on a design canvas. You will see several candidate canvases
+that differ ONLY in how this one group was placed. Everything already on the canvas before this turn
+is identical in every candidate. Choose the candidate that best executes the plan below.
+
+[CANVAS]
+width: 1080
+height: 1080
+
+[THE GROUP THE DESIGNER WAS ASKED TO PLACE]
+{
+  &quot;group_id&quot;: 3,
+  &quot;role&quot;: &quot;title/headline block&quot;,
+  &quot;elements&quot;: [
+    5,
+    6,
+    7
+  ],
+  &quot;rationale&quot;: {
+    &quot;why_this_group&quot;: &quot;These text elements form the central typographic message, sharing a vertical alignment and unified communicative function as the main headline.&quot;,
+    &quot;why_now&quot;: &quot;This group is placed last to ensure the text is positioned within the negative space created by the surrounding decorative frame, guaranteeing readability and visual balance.&quot;,
+    &quot;why_this_layout&quot;: &quot;The text is centered in the open area to serve as the focal point, with the largest word &#x27;Offers&#x27; at the bottom to anchor the composition and the smaller words stacked above for hierarchy.&quot;
+  },
+  &quot;layout_instruction&quot;: &quot;Stack the text elements vertically in the center of the canvas: place &#x27;Christmas&#x27; (element 6) at the top, &#x27;Offers&#x27; (element 7) in the middle with the largest scale, and &#x27;at Clarkland mall&#x27; (element 5) at the bottom, ensuring the group is centered within the negative space left by the surrounding illustrations.&quot;
+}
+
+[ELEMENTS IN THIS GROUP]
+element 5: kind=text, text=&quot;at Clarkland mall&quot;
+element 6: kind=text, text=&quot;Christmas&quot;
+element 7: kind=text, text=&quot;Offers&quot;
+
+[CANVAS BEFORE THIS TURN]
+&lt;image&gt;
+
+[CANDIDATE 1]
+&lt;image&gt;
+
+[CANDIDATE 2]
+&lt;image&gt;
+
+[CANDIDATE 3]
+&lt;image&gt;
+
+
+[HOW TO JUDGE]
+Apply these in order. A later criterion only breaks ties among candidates that are equal on the
+earlier ones.
+
+1. Instruction fidelity — does the placement do what `layout_instruction` actually says: the region
+   it names, the anchoring, the reading order, the relative scale?
+2. Completeness — is every element of this group actually visible: not cropped off an edge, not
+   collapsed to a sliver, not hidden behind something else?
+3. Non-destruction — does it leave the content that was already on the canvas intact, rather than
+   covering, crowding, or fighting it?
+4. Legibility — is text readable: enough contrast against what is behind it, not overlapping other
+   text, not sitting on a busy part of an image?
+5. Composition — alignment to a shared edge or axis, consistent spacing, balance, sensible
+   whitespace.
+
+Judge ONLY this group&#x27;s placement. The design is being built one group at a time, so empty regions
+are expected — never penalise a candidate for elements that have not been placed yet.
+
+If two candidates are genuinely indistinguishable, pick the lower number.
+
+[OUTPUT]
+Return exactly one JSON object and nothing else. No Markdown, no explanation outside the JSON.
+
+{&quot;choice&quot;: &lt;integer from 1 to 3&gt;, &quot;reason&quot;: &quot;&lt;one short sentence&gt;&quot;}
+</pre>
+  </div>
+  <p class="note">Turns 0 and 1 have no judge prompt at all: their three candidates came out byte-identical, so the pipeline skipped the call rather than pay for a verdict that could not matter.</p>
 </section>
 
 <section><div class="rail "><div class="num">turn 0</div><div class="band"></div></div>

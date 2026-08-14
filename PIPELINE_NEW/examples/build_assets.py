@@ -60,11 +60,15 @@ for t in sorted(x for x in os.listdir(D) if x.startswith("turn_")):
     raw = ""
     if os.path.exists(f"{td}/judge_raw.txt"):
         raw = open(f"{td}/judge_raw.txt").read().strip()
+    jprompt = ""
+    if os.path.exists(f"{td}/judge_prompt.txt"):
+        jprompt = open(f"{td}/judge_prompt.txt").read()
     A["turns"].append({
         "name": t,
         "plan": plan,
         "judge": judge,
         "judge_raw": raw,
+        "judge_prompt": jprompt,
         "distinct": cm.get("distinct"),
         "group": group,
         "canvas": uri(f"{td}/canvas.png", 460),

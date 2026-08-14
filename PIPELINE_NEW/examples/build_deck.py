@@ -170,10 +170,10 @@ a{color:var(--planner)}
 :focus-visible{outline:2px solid var(--planner); outline-offset:2px}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 
-/* one plate per page when printed to PDF; the page is sized to the tallest plate (1324px)
+/* one plate per page when printed to PDF; the page is sized to the tallest plate (1187px)
    and panes expand, because a PDF reader cannot scroll a clipped code block */
 @media print{
-  @page{size:1500px 1350px; margin:0}
+  @page{size:1500px 1215px; margin:0}
   html,body{background:#FFFFFF}
   body{scroll-snap-type:none}
   section{min-height:0; height:auto; break-after:page; page-break-after:always;
@@ -289,41 +289,82 @@ S.append(f"""
   </div>
 </section>""")
 
-def prompt_plate(num, who, cls, title, lede, first, cont, first_note, cont_note,
-                 first_cls="three", cont_cls="two"):
-    def block(label, text, note, pcls):
-        return f"""
-    <div class="card {cls}"><header><span class="dot"></span><h3>{label}</h3></header>
-      <div class="plabel"><span>{len(text)} chars · {len(text.splitlines())} lines</span>
-        <em>{note}</em></div>
-      {pane(text, "full " + pcls)}
-    </div>"""
+def _cols(text):
+    """Wide prompts read better split; narrow ones do not need it."""
+    n = len(text.splitlines())
+    return "three" if n > 55 else ("two" if n > 22 else "")
+
+
+def prompts_plate(num, who, cls, title, lede, blocks, tail=""):
+    body = "".join(f"""
+  <div class="card {cls}"><header><span class="dot"></span><h3>{label}</h3></header>
+    <div class="plabel"><span>{len(text)} chars · {len(text.splitlines())} lines</span>
+      <em>{note}</em></div>
+    {pane(text, "full " + _cols(text))}
+  </div>""" for label, text, note in blocks)
     return f"""
 <section>{rail(num)}
   <div class="eyebrow">{who} input</div>
   <h2>{title}</h2>
   <p class="lede">{lede}</p>
-  {block("turn 0 — first turn", first, first_note, first_cls)}
-  {block("turn 3 — continuation", cont, cont_note, cont_cls)}
+  {body}
+  {tail}
 </section>"""
 
 
-S.append(prompt_plate(
-    "planner", "planner", "planner",
-    "What the planner is asked",
-    "The first turn carries the whole brief — title, intention, canvas, every element, five "
-    "references. Continuation turns drop all of it and send only the current canvas plus what is "
-    "left, because the earlier turns are still in the conversation.",
-    A["turns"][0]["planner_prompt"], A["turns"][3]["planner_prompt"],
-    "26 &lt;image&gt; slots", "1 &lt;image&gt; — the canvas"))
+T = A["turns"]
 
-S.append(prompt_plate(
-    "predictor", "predictor", "predictor",
-    "What the predictor is asked",
-    "The predictor is handed the planner's group verbatim — role, rationale and instruction — and "
-    "asked for that group only. It never chooses what to place, just where.",
-    A["turns"][0]["predictor_prompt"], A["turns"][3]["predictor_prompt"],
-    "27 &lt;image&gt; slots", "1 canvas + this group"))
+S.append(prompts_plate(
+    "planner", "planner", "planner",
+    "What the planner is asked — first turn",
+    "The opening turn carries the whole brief: title, intention, canvas, every element as a JSON "
+    "line with its own image slot, five references, and the output contract. It is sent once.",
+    [("turn 0 — the full brief", T[0]["planner_prompt"], "26 &lt;image&gt; slots")]))
+
+S.append(prompts_plate(
+    "planner", "planner", "planner",
+    "What the planner is asked — continuations",
+    "After the first turn the brief is never repeated: it is still in the conversation. Each "
+    "continuation sends the current canvas and the elements still unassigned, and nothing else.",
+    [(f"turn {i} — continuation", T[i]["planner_prompt"],
+      "1 &lt;image&gt; — the canvas") for i in (1, 2)]))
+
+S.append(prompts_plate(
+    "planner", "planner", "planner",
+    "The last continuation, and what is left of the brief",
+    "By turn 3 only the three text elements remain, so the inventory the planner is handed is three "
+    "lines long. Everything else it needs is behind it in the conversation.",
+    [("turn 3 — continuation", T[3]["planner_prompt"], "1 &lt;image&gt; — the canvas")]))
+
+for lo, hi, sub in ((0, 1, "first turn and the first continuation"),
+                    (2, 3, "the remaining continuations")):
+    S.append(prompts_plate(
+        "predictor", "predictor", "predictor",
+        f"What the predictor is asked — {sub}",
+        "The predictor is handed the planner's group verbatim — role, rationale, instruction — and "
+        "asked for that group only. Turn 0 also carries the full element inventory and the five "
+        "references; later turns carry the canvas and this group's own assets."
+        if lo == 0 else
+        "Every continuation opens with the canvas as it stands, then the group to place. The group "
+        "block is the planner's JSON copied through untouched.",
+        [(f"turn {i} — {'first turn' if i == 0 else 'continuation'}", T[i]["predictor_prompt"],
+          f"{T[i]['n_pred_img']} image(s) this turn") for i in (lo, hi)]))
+
+for i in (2, 3):
+    S.append(prompts_plate(
+        "judge", "judge", "judge",
+        f"What the judge is asked — turn {i}",
+        "The judge sees the plan, the canvas as it stood before the turn, and the candidates — "
+        "never the coordinates. It ranks on five criteria in order, and is told explicitly not to "
+        "penalise a candidate for elements that have not been placed yet."
+        if i == 2 else
+        "The same referee prompt, rebuilt for the headline group. Only the plan, the element list "
+        "and the images change; the criteria and the output contract are fixed.",
+        [(f"turn {i} — group {T[i]['plan']['group_id']}", T[i]["judge_prompt"],
+          f"{T[i]['distinct']} distinct candidates")],
+        tail=('<p class="note">Turns 0 and 1 have no judge prompt at all: their three candidates '
+              'came out byte-identical, so the pipeline skipped the call rather than pay for a '
+              'verdict that could not matter.</p>') if i == 3 else ""))
 
 for i, t in enumerate(A["turns"]):
     plan = t["plan"]
