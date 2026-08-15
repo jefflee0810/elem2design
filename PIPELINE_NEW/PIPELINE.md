@@ -59,7 +59,9 @@ predictor 는 백엔드가 둘이다.
 judge 서버만 미리 띄우면 되고, planner 는 파이프라인이 알아서 띄우고 끝나면 내린다.
 
 ```bash
-JUDGE_GPU=6 bash PIPELINE_NEW/servers/run_judge.sh &     # 한 번만, 로딩 수 분
+bash PIPELINE_NEW/servers/run_judge.sh --gpus 6 &        # 한 번만, 로딩 수 분
+# 27B 를 쓰려면: run_judge.sh --model .../models--Qwen--Qwen3.5-27B --gpus 6,7
+#   (--judge-model qwen3.5-27b-judge 로 부른다. 인자는 MODELS.md 참고)
 
 conda activate jaeho_qwen
 cd /home/cvlab19/project/jaeho/elem2design

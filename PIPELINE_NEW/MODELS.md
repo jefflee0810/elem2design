@@ -25,6 +25,7 @@ planner    /mnt/sda1/junhwan/POSTERGEN/checkpoints/
 predictor  /mnt/storage/jaeho/Trained_models/Qwen3-VL-8B-Instruct/
              PIPELINE_NEW_PIXEL/checkpoint-3124          (--predictor-backend qwen, 기본)
 judge      Qwen3.5-9B                                    (served name qwen3.5-9b-judge)
+           Qwen3.5-27B 는 52GB 라 GPU 2장 (--gpus 6,7 → tensor-parallel-size 2)
 ```
 
 `/mnt/ssd1` 은 재부팅 후 `/mnt/sda1` 로 바뀌었다. 예전 경로를 참조하는 곳이 남아 있으면 죽는다.
@@ -35,8 +36,9 @@ judge      Qwen3.5-9B                                    (served name qwen3.5-9b
 
 ```bash
 # judge 서버만 미리 (planner 는 파이프라인이 띄웠다가 내린다)
-JUDGE_GPU=6 bash PIPELINE_NEW/servers/run_judge.sh &
-JUDGE_GPU=6 JUDGE_MODEL=/path/to/weights JUDGE_NAME=my-judge bash PIPELINE_NEW/servers/run_judge.sh &
+bash PIPELINE_NEW/servers/run_judge.sh --gpus 6 &
+bash PIPELINE_NEW/servers/run_judge.sh \
+    --model /data/jaeho/huggingface/hub/models--Qwen--Qwen3.5-27B --gpus 6,7 &
 
 conda activate jaeho_qwen
 python PIPELINE_NEW/run_pipeline.py \
@@ -60,6 +62,23 @@ python PIPELINE_NEW/run_pipeline.py ... --planner-url http://127.0.0.1:18010
 
 `--planner-model` 은 자동 기동일 때는 그 체크포인트로 띄우라는 뜻이고, `--planner-url` 과 함께
 주면 그 서버가 정말 그걸 서빙하는지 확인하고 아니면 멈춘다. `--judge-model` 은 항상 후자다.
+
+### run_judge.sh 인자
+
+| 인자 | 기본 | |
+|---|---|---|
+| `--model` | Qwen3.5-9B | 가중치 디렉터리. `models--*` 형태의 hub 디렉터리를 주면 `snapshots/<hash>` 를 알아서 찾는다 |
+| `--gpus` | 6 | 쉼표로 나열. **개수가 그대로 `--tensor-parallel-size`** 가 된다 |
+| `--name` | 디렉터리에서 도출 | 파이프라인이 `--judge-model` 로 부르는 id. `models--Qwen--Qwen3.5-27B` → `qwen3.5-27b-judge` |
+| `--util` | 0.85 | `--gpu-memory-utilization` |
+| `--max-len` | 16384 | `--max-model-len` |
+| `--port` | 18011 | |
+
+그 뒤의 인자는 `vllm serve` 로 그대로 넘어간다. 예전의 `JUDGE_GPU=` / `JUDGE_MODEL=` 환경변수도
+여전히 동작한다.
+
+27B 는 GPU 2장에서 41.6GB/49.1GB 씩 쓴다. 더 긴 컨텍스트가 필요하면 `--max-len` 을 올리되
+`--util` 여유를 확인한다.
 
 ---
 
