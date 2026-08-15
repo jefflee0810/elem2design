@@ -72,9 +72,19 @@ class Run:
                     d = json.loads(line)
                     if "design_id" in d:
                         self.summary[d["design_id"]] = d
-        self.ids = [d for d in sorted(os.listdir(root))
-                    if os.path.isdir(os.path.join(root, d))
-                    and os.path.exists(os.path.join(root, d, "meta.json"))]
+        # directories are named "<dataset index>_<design id>", so they list in dataset order.
+        # `ids` stays the directory name -- the key for anything on disk -- and `design_id()`
+        # gives the bare id, which is what GT paths and summary.jsonl are keyed by.
+        dirs = [d for d in os.listdir(root)
+                if os.path.isdir(os.path.join(root, d))
+                and os.path.exists(os.path.join(root, d, "meta.json"))]
+
+        def sort_key(d):
+            head, _, _tail = d.partition("_")
+            return (0, int(head), d) if head.isdigit() else (1, 0, d)
+
+        self.ids = sorted(dirs, key=sort_key)
+        self._did: dict[str, str] = {}
         self.config = {}
         cp = os.path.join(root, "run_config.json")
         if os.path.exists(cp):
@@ -83,8 +93,19 @@ class Run:
         self._gt: dict[str, dict] = {}
         self._gt_split = None
 
+    def design_id(self, did):
+        """Bare design id for a directory name, from meta.json rather than by splitting the name."""
+        if did not in self._did:
+            try:
+                with open(os.path.join(self.root, did, "meta.json")) as fh:
+                    self._did[did] = json.load(fh)["design_id"]
+            except Exception:
+                self._did[did] = did.split("_", 1)[-1]
+        return self._did[did]
+
     def gt(self, did, split):
         """GT boxes, so the table can say whether a bad wrap came from a wrong width."""
+        did = self.design_id(did)
         if self._gt_split != split:
             self._gt, self._gt_split = {}, split
             path = CURATED.format(split=split)
@@ -264,7 +285,7 @@ def esc(x):
 def index_html(run: Run, sort: str) -> bytes:
     rows = []
     for did in run.ids:
-        s = run.summary.get(did, {})
+        s = run.summary.get(run.design_id(did), {})
         rep = run.wrap_report(did) if sort == "wrap" else None
         rows.append((did, s, rep))
     if sort == "wrap":
@@ -302,7 +323,7 @@ def index_html(run: Run, sort: str) -> bytes:
 def design_html(run: Run, did: str) -> bytes:
     d = run.dir(did)
     meta = run.meta(did)
-    s = run.summary.get(did, {})
+    s = run.summary.get(run.design_id(did), {})
     rep = run.wrap_report(did)
     out = [f"<a href='/'>← 목록</a><h1>{esc(did)}</h1>",
            f"<div class='muted'>{meta['canvas'][0]}×{meta['canvas'][1]} · "
@@ -439,7 +460,8 @@ def make_handler(run: Run):
                 if u.path.startswith("/bbox/"):
                     return self._send(200, "image/png", run.bbox_png(u.path[6:].strip("/")))
                 if u.path.startswith("/gt/"):
-                    p = GT_RENDER.format(did=u.path[4:].strip("/"))
+                    d = u.path[4:].strip("/")
+                    p = GT_RENDER.format(did=run.design_id(d) if d in run.ids else d)
                     if not os.path.exists(p):
                         return self._send(404, "text/plain", b"no gt")
                     with open(p, "rb") as fh:

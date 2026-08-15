@@ -411,6 +411,9 @@ def main():
     # slice (only 1 of 100 designs overlapped on the test split) and broke comparability with every
     # other script here, which all slice the json list directly.
     ids = args.ids or list(records)
+    # the index is the design's position in the split, not in this run, so a directory keeps the
+    # same name whatever --start/--first-n slice produced it
+    dataset_index = {d: i for i, d in enumerate(records)}
     if args.start:
         ids = ids[args.start:]
     if args.first_n:
@@ -468,7 +471,7 @@ def main():
     summary_path = os.path.join(args.out_dir, "summary.jsonl")
     for n, did in enumerate(ids, 1):
         rec = records.get(did)
-        out_dir = os.path.join(args.out_dir, did)
+        out_dir = os.path.join(args.out_dir, f"{dataset_index.get(did, n - 1)}_{did}")
         if rec is None:
             print(f"[{n}/{len(ids)}] {did}: not found, skipping")
             continue
