@@ -79,12 +79,9 @@ class Run:
                 if os.path.isdir(os.path.join(root, d))
                 and os.path.exists(os.path.join(root, d, "meta.json"))]
 
-        def sort_key(d):
-            head, _, _tail = d.partition("_")
-            return (0, int(head), d) if head.isdigit() else (1, 0, d)
-
-        self.ids = sorted(dirs, key=sort_key)
         self._did: dict[str, str] = {}
+        self._order: dict[str, int] | None = None
+        self.ids = sorted(dirs, key=self.sample_no)
         self.config = {}
         cp = os.path.join(root, "run_config.json")
         if os.path.exists(cp):
@@ -92,6 +89,22 @@ class Run:
         self._wrap_cache: dict[str, dict] = {}
         self._gt: dict[str, dict] = {}
         self._gt_split = None
+
+    def sample_no(self, did):
+        """The design's position in its split. From the directory prefix when a run wrote one,
+        otherwise looked up in the curated json so older runs still list in dataset order."""
+        head, _, _tail = did.partition("_")
+        if head.isdigit():
+            return int(head)
+        if self._order is None:
+            self._order = {}
+            try:
+                split = json.load(open(os.path.join(self.root, did, "meta.json")))["split"]
+                with open(CURATED.format(split=split)) as fh:
+                    self._order = {e["id"]: i for i, e in enumerate(json.load(fh))}
+            except Exception:
+                pass
+        return self._order.get(self.design_id(did), 1 << 30)
 
     def design_id(self, did):
         """Bare design id for a directory name, from meta.json rather than by splitting the name."""
@@ -290,6 +303,8 @@ def index_html(run: Run, sort: str) -> bytes:
         rows.append((did, s, rep))
     if sort == "wrap":
         rows.sort(key=lambda r: -(r[2]["n_bad"] if r[2] else 0))
+    elif sort == "name":
+        rows.sort(key=lambda r: run.design_id(r[0]))
     elif sort == "fallback":
         rows.sort(key=lambda r: -(r[1].get("fallbacks") or 0))
 
@@ -305,7 +320,8 @@ def index_html(run: Run, sort: str) -> bytes:
             f"style='font-size:10px'>GT</div></div>"
             f"<div><img loading='lazy' src='/img/{did}/final.png'><div class='muted' "
             f"style='font-size:10px'>pred</div></div></div></a>"
-            f"<div style='font-size:11px' class='muted'>{did[:12]}…</div>"
+            f"<div style='font-size:11px' class='muted'>"
+            f"<b>#{run.sample_no(did)}</b> {esc(run.design_id(did))[:12]}…</div>"
             f"<div>{s.get('turns','?')}턴 · {s.get('assigned','?')}/{s.get('n_elements','?')}</div>"
             f"{'<div class=bad>fallback ' + str(fb) + '</div>' if fb else ''}{badge}</div>"
         )
@@ -314,7 +330,8 @@ def index_html(run: Run, sort: str) -> bytes:
             f"<div class='muted'>renderer: {esc(cfg)} · N={esc(run.config.get('n','?'))} "
             f"· order={esc(run.config.get('order','?'))}</div>"
             f"<div style='margin:10px 0'>정렬: "
-            f"<a href='/?sort=id'>id</a> · "
+            f"<a href='/?sort=id'>샘플 번호</a> · "
+            f"<a href='/?sort=name'>design id</a> · "
             f"<a href='/?sort=wrap'>wrap 의심 많은 순</a> · "
             f"<a href='/?sort=fallback'>fallback 순</a></div>")
     return page("run", head + "<div class='grid'>" + "".join(cards) + "</div>")
