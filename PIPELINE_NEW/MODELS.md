@@ -7,9 +7,13 @@ predictor 는 orchestrator 프로세스 안에서 로드되므로 플래그 하�
 
 | | 어디서 실행 | env | 모델 지정 |
 |---|---|---|---|
-| planner | HTTP 서버 (:18010) | `e2d_junhwan` | 서버: `PLANNER_MODEL` · 파이프라인: `--planner-model` (검증) |
+| planner | HTTP 서버 (:18010) | `jaeho_qwen` | 서버: `PLANNER_MODEL` · 파이프라인: `--planner-model` (검증) |
 | predictor | orchestrator 안 | `jaeho_qwen` 또는 `e2d` | `--predictor-backend` + `--predictor-model` |
 | judge | vLLM 서버 (:18011) | `e2d_junhwan` | 서버: `JUDGE_MODEL`/`JUDGE_NAME` · 파이프라인: `--judge-model` (검증) |
+
+planner 는 원래 `e2d_junhwan` 이었는데 `jaeho_qwen` 으로 옮겼다. 둘 다 transformers 5.3.0 이고
+temperature 0 에서 같은 요청에 **문자 단위로 동일한 plan** 을 냈다. judge 만 따로 남는 이유는
+아래 "judge 를 합칠 수 없는 이유" 참고.
 
 ---
 
@@ -115,6 +119,24 @@ conda run -n jaeho_qwen pip install --no-deps -e /home/cvlab19/project/jaeho/ele
 를 하는데 `PIPELINE_NEW/common` 과 `dataset/src/common` 이 둘 다 `__init__.py` 를 가진 정규
 패키지라 앞선 쪽이 이기고, `common.io` 를 못 찾는다. editable 설치는 MetaPathFinder 를 등록해서
 경로 순서와 무관하게 잡아준다 — `e2d` 가 동작하는 이유가 이것이다.
+
+---
+
+## judge 를 합칠 수 없는 이유
+
+vllm 0.23.0 의 metadata 가 이렇게 못박는다:
+
+```
+Requires-Dist: torch==2.11.0
+Requires-Dist: transformers!=5.0.*,...,!=5.3.*,...,>=4.56.0
+```
+
+`jaeho_qwen` 은 torch 2.8.0 이고 predictor 는 transformers 5.3.0 을 쓴다. vllm 을 넣으면 torch 가
+올라가고 transformers 는 배제 대상이라, **vllm 과 Qwen predictor 는 한 env 에 공존할 수 없다.**
+`e2d_junhwan` 은 vllm 0.23.0 + transformers 5.3.0 으로 그 핀을 위반한 상태이고 서빙은 되지만,
+의도한 조합이 아니라 설치 순서로 생긴 것이므로 재현하지 않는다.
+
+judge 는 별도 프로세스·별도 GPU 이고 HTTP 로만 붙으므로 env 가 달라도 운영상 불편이 없다.
 
 ---
 
