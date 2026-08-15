@@ -7,7 +7,7 @@ predictor 는 orchestrator 프로세스 안에서 로드되므로 플래그 하�
 
 | | 어디서 실행 | env | 모델 지정 |
 |---|---|---|---|
-| planner | HTTP 서버 (:18010) | `jaeho_qwen` | 서버: `PLANNER_MODEL` · 파이프라인: `--planner-model` (검증) |
+| planner | HTTP 서버 (:18010, 자동 기동) | `jaeho_qwen` | `--planner-model` (+ `--planner-gpu`) |
 | predictor | orchestrator 안 | `jaeho_qwen` 또는 `e2d` | `--predictor-backend` + `--predictor-model` |
 | judge | vLLM 서버 (:18011) | `e2d_junhwan` | 서버: `JUDGE_MODEL`/`JUDGE_NAME` · 파이프라인: `--judge-model` (검증) |
 
@@ -34,28 +34,32 @@ judge      Qwen3.5-9B                                    (served name qwen3.5-9b
 ## 실행
 
 ```bash
-# 1. 서버 두 개 (모델을 바꾸려면 환경변수로)
-PLANNER_GPU=4 bash PIPELINE_NEW/servers/run_planner.sh
-JUDGE_GPU=6   bash PIPELINE_NEW/servers/run_judge.sh
+# judge 서버만 미리 (planner 는 파이프라인이 띄웠다가 내린다)
+JUDGE_GPU=6 bash PIPELINE_NEW/servers/run_judge.sh &
+JUDGE_GPU=6 JUDGE_MODEL=/path/to/weights JUDGE_NAME=my-judge bash PIPELINE_NEW/servers/run_judge.sh &
 
-PLANNER_GPU=4 PLANNER_MODEL=/path/to/other/planner bash PIPELINE_NEW/servers/run_planner.sh
-JUDGE_GPU=6   JUDGE_MODEL=/path/to/weights JUDGE_NAME=my-judge bash PIPELINE_NEW/servers/run_judge.sh
-
-# 2. orchestrator
-export CUDA_VISIBLE_DEVICES=5
-/home/cvlab19/anaconda3/envs/jaeho_qwen/bin/python PIPELINE_NEW/run_pipeline.py \
+conda activate jaeho_qwen
+python PIPELINE_NEW/run_pipeline.py \
     --split test --first-n 100 --n 3 \
+    --planner-gpu 4 --predictor-gpu 5 \
     --predictor-backend qwen \
+    --predictor-model /mnt/storage/jaeho/.../checkpoint-3124 \
     --planner-model /mnt/sda1/junhwan/POSTERGEN/checkpoints/qwen3vl-8b-planner-w-retrieve-new-data-vision-frozen-6ep-b3 \
     --judge-model qwen3.5-9b-judge \
-    --out-dir /data/jaeho/jaeho/RESULTS/PIPELINE_TEST/run4
+    --out-dir /data/jaeho/jaeho/RESULTS/PIPELINE_TEST/run5
 ```
 
-`conda run` 을 쓰면 안 된다 — `--n` 을 자기 `--name` 의 약자로 오인해서 죽는다. env 의 python 을
-직접 부른다.
+planner 를 미리 띄워 두고 재사용하려면(여러 실행을 연달아 돌릴 때 모델 재로드를 아낀다):
 
-`--planner-model` 과 `--judge-model` 은 생략해도 되지만, 넣으면 서버가 다른 걸 서빙하고 있을 때
-로드 전에 멈춘다. 여러 체크포인트를 비교할 때는 넣는 편이 안전하다.
+```bash
+PLANNER_GPU=4 PLANNER_MODEL=/path/to/planner bash PIPELINE_NEW/servers/run_planner.sh &
+python PIPELINE_NEW/run_pipeline.py ... --planner-url http://127.0.0.1:18010
+```
+
+`conda run` 을 쓰면 안 된다 — `--n` 을 자기 `--name` 의 약자로 오인해서 죽는다.
+
+`--planner-model` 은 자동 기동일 때는 그 체크포인트로 띄우라는 뜻이고, `--planner-url` 과 함께
+주면 그 서버가 정말 그걸 서빙하는지 확인하고 아니면 멈춘다. `--judge-model` 은 항상 후자다.
 
 ---
 

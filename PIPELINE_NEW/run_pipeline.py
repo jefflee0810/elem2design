@@ -22,6 +22,26 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+def _select_predictor_gpu(argv):
+    """Pin this process to the predictor's GPU before anything imports torch.
+
+    The planner runs in its own process (see planner_session for why), so this one needs a single
+    device. Argparse runs long after the first torch import, hence the raw scan of argv.
+    """
+    if os.environ.get("CUDA_VISIBLE_DEVICES"):
+        return                                  # caller pinned it; respect that
+    for i, a in enumerate(argv):
+        if a == "--predictor-gpu":
+            os.environ["CUDA_VISIBLE_DEVICES"] = argv[i + 1]
+            return
+        if a.startswith("--predictor-gpu="):
+            os.environ["CUDA_VISIBLE_DEVICES"] = a.split("=", 1)[1]
+            return
+    os.environ["CUDA_VISIBLE_DEVICES"] = "5"
+
+
+_select_predictor_gpu(sys.argv)
+
 from common import renderer_env  # noqa: E402  -- must precede any opencole import
 
 from clients_planner import PlannerClient  # noqa: E402
@@ -288,7 +308,7 @@ def _check_served(args):
         with urllib.request.urlopen(url, timeout=20) as r:
             return json.load(r)
 
-    if args.planner_model:
+    if args.planner_url and args.planner_model:
         try:
             served = get(f"{args.planner_url.rstrip('/')}/health").get("model", "")
         except Exception as exc:
@@ -315,6 +335,11 @@ def main():
     ap.add_argument("--first-n", type=int, default=0, help="dataset order, from --start")
     ap.add_argument("--start", type=int, default=0, help="skip this many designs first")
     ap.add_argument("--out-dir", required=True)
+    ap.add_argument("--planner-gpu", type=int, default=4,
+                    help="GPU for the planner server this script launches")
+    ap.add_argument("--planner-port", type=int, default=18010)
+    ap.add_argument("--predictor-gpu", type=int, default=5,
+                    help="GPU for the predictor, loaded in this process")
     ap.add_argument("--n", type=int, default=3, help="predictor samples per turn")
     ap.add_argument("--max-turns", type=int, default=0)
     # --- predictor: loaded in this process, so the flag fully determines it
@@ -324,10 +349,12 @@ def main():
                     help="checkpoint dir; defaults to the backend's DEFAULT_MODEL")
     ap.add_argument("--predictor-temperature", type=float, default=1.0)
     ap.add_argument("--predictor-top-p", type=float, default=0.95)
-    # --- planner: a server started separately; --planner-model asserts which one answered
-    ap.add_argument("--planner-url", default="http://127.0.0.1:18010")
+    # --- planner: loaded in this process by default, on its own GPU
     ap.add_argument("--planner-model", default=None,
-                    help="expected checkpoint; aborts if the server serves something else")
+                    help="planner checkpoint; defaults to planner_server.DEFAULT_MODEL")
+    ap.add_argument("--planner-url", default=None,
+                    help="use a separately launched planner server instead of loading it here; "
+                         "--planner-model is then checked against what it serves")
     ap.add_argument("--planner-retries", type=int, default=2)
     # --- judge: vLLM's served name, checked against /v1/models
     ap.add_argument("--judge-url", default="http://127.0.0.1:18011")
@@ -355,7 +382,17 @@ def main():
     if args.first_n:
         ids = ids[: args.first_n]
 
-    planner = PlannerClient(args.planner_url)
+    os.makedirs(args.out_dir, exist_ok=True)
+    managed = None
+    if args.planner_url:
+        planner = PlannerClient(args.planner_url)
+    else:
+        from planner_session import ManagedPlanner
+        managed = ManagedPlanner(gpu=args.planner_gpu, port=args.planner_port,
+                                 model=args.planner_model,
+                                 log_path=os.path.join(args.out_dir, "planner_server.log"))
+        managed.wait_ready()
+        planner = PlannerClient(managed.url)
     judge = JudgeClient(args.judge_url, args.judge_model)
     if not args.no_wait:
         if not planner.ready():
@@ -371,8 +408,8 @@ def main():
         from predictor_session_qwen import (DEFAULT_MODEL, QwenPredictorSession,
                                             load_predictor)
         model_path = args.predictor_model or DEFAULT_MODEL
-        proc, model = load_predictor(model_path)
-        make_session = lambda r: QwenPredictorSession(model, proc, r)   # noqa: E731
+        proc, model = load_predictor(model_path, device="cuda")
+        make_session = lambda r: QwenPredictorSession(model, proc, r)  # noqa: E731
     else:
         from predictor_session import DEFAULT_MODEL, PredictorSession, load_predictor
         model_path = args.predictor_model or DEFAULT_MODEL
@@ -383,6 +420,8 @@ def main():
         "argv": sys.argv, "split": args.split, "n": args.n,
         "predictor_model": model_path, "predictor_backend": args.predictor_backend,
         "planner_model": args.planner_model, "planner_url": args.planner_url,
+        "planner_gpu": args.planner_gpu, "predictor_gpu": args.predictor_gpu,
+        "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
         "judge_url": args.judge_url, "judge_model": args.judge_model,
         "predictor_temperature": args.predictor_temperature,
         "renderer": renderer_env.values(),

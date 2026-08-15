@@ -56,29 +56,46 @@ predictor 는 백엔드가 둘이다.
 
 ## 2. 실행
 
-```bash
-# 서버 2개 (한 번만) — 로딩에 수 분, curl :18010/health · :18011/v1/models 로 확인
-PLANNER_GPU=4 bash PIPELINE_NEW/servers/run_planner.sh
-JUDGE_GPU=6   bash PIPELINE_NEW/servers/run_judge.sh
+judge 서버만 미리 띄우면 되고, planner 는 파이프라인이 알아서 띄우고 끝나면 내린다.
 
-# orchestrator
+```bash
+JUDGE_GPU=6 bash PIPELINE_NEW/servers/run_judge.sh &     # 한 번만, 로딩 수 분
+
+conda activate jaeho_qwen
 cd /home/cvlab19/project/jaeho/elem2design
-export CUDA_VISIBLE_DEVICES=5          # torch import 보다 먼저
-/home/cvlab19/anaconda3/envs/jaeho_qwen/bin/python PIPELINE_NEW/run_pipeline.py \
-    --split test --ids 5faaae28a637ee11e3f8dd9d \
-    --n 3 --predictor-backend qwen \
+python PIPELINE_NEW/run_pipeline.py \
+    --split test --ids 5faaae28a637ee11e3f8dd9d --n 3 \
+    --planner-gpu 4 --predictor-gpu 5 \
     --out-dir /data/jaeho/jaeho/RESULTS/PIPELINE_TEST/run5
 ```
 
-**`conda run` 을 쓰면 안 된다** — `--n` 을 자기 `--name` 의 약자로 읽고 죽는다. env 의 python 을
-직접 부른다. `llava` 백엔드로 돌릴 때만 `source setup_env.sh` 후 `e2d` 의 python 을 쓴다.
+`CUDA_VISIBLE_DEVICES` 를 직접 export 할 필요가 없다 — `--predictor-gpu` 로 이 프로세스를 고정하고
+planner 서버는 `--planner-gpu` 를 받아 별도 프로세스로 뜬다. planner 로그는 `<out-dir>/planner_server.log`
+에 남고, 실행이 끝나거나 예외로 죽어도 서버는 정리된다.
+
+이미 띄워둔 planner 를 재사용하려면 `--planner-url http://127.0.0.1:18010` 을 준다. 여러 실행을
+연달아 돌릴 때는 매번 모델을 다시 로드하지 않아도 되므로 그 편이 빠르다.
+
+**`conda run` 을 쓰면 안 된다** — `--n` 을 자기 `--name` 의 약자로 읽고 죽는다. `conda activate`
+후 `python` 을 쓰거나 env 의 python 을 직접 부른다. `llava` 백엔드는 `e2d` 에서 돌린다.
+
+### planner 가 왜 아직 별도 프로세스인가
+
+planner 와 predictor 가 같은 env 를 쓰게 됐지만 한 프로세스에는 못 올린다. 두 체크포인트를 학습시킨
+Qwen-VL-Series-Finetune 클론이 서로 달라서, **둘 다 최상위 `dataset` 패키지를 갖고 있고 내용이
+다르다** — jaeho 쪽 `get_image_info` 는 `_pad_extreme_aspect` 를 먼저 돌리고 junhwan 쪽에는 그
+함수가 아예 없다. 한 프로세스에 올리면 먼저 import 된 쪽이 다른 agent 의 이미지 전처리까지
+결정해 버린다. 프로세스를 나눠 두면 각자 자기를 학습시킨 코드로 풀린다.
 
 | 플래그 | 기본값 | 설명 |
 |---|---|---|
 | `--n` | 3 | turn 당 predictor 샘플 수 |
 | `--predictor-backend` | qwen | `qwen` \| `llava` |
 | `--predictor-model` | 백엔드 기본값 | predictor 체크포인트 |
-| `--planner-model` | — | 넣으면 `/health` 와 대조해 다르면 **중단** |
+| `--planner-gpu` / `--predictor-gpu` | 4 / 5 | 각각 planner 서버와 이 프로세스의 GPU |
+| `--planner-port` | 18010 | 자동 기동할 planner 서버 포트 |
+| `--planner-url` | — | 주면 자동 기동 대신 그 서버를 쓴다 |
+| `--planner-model` | — | `--planner-url` 과 함께 주면 `/health` 와 대조해 다르면 **중단** |
 | `--judge-model` | qwen3.5-9b-judge | `/v1/models` 와 대조해 다르면 중단 |
 | `--out-dir` | (필수) | turn 별 렌더·프롬프트·로그가 여기 쌓인다 |
 | `--split` / `--ids` | test | 대상 샘플 |
