@@ -66,8 +66,7 @@ case "$E2D_PROFILE" in
     curated)
         # 새 데이터(*_curated_final.json + crello_images_revised)로 학습/추론
         export OPENCOLE_EXTRA_FONTS=1
-        # opacity 는 crello 원본에 충실하게 ON. 학습 캔버스는 OFF 로 렌더됐으니 RENDERER.md 참고
-        export OPENCOLE_APPLY_OPACITY=1
+        # opacity 는 OFF — 학습 캔버스가 그렇게 렌더됐다. 원본에 충실한 렌더는 faithful 프로파일.
         ;;
     curation)
         export OPENCOLE_EXTRA_FONTS=1

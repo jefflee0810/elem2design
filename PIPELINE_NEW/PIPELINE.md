@@ -113,13 +113,27 @@ Qwen-VL-Series-Finetune 클론이 서로 달라서, **둘 다 최상위 `dataset
 
 `cd` 가 repo 루트여야 한다 — `render()` 가 실패 시 `app/placeholder.png` 를 **상대경로**로 연다.
 
-### 렌더러 플래그는 파이프라인이 직접 고정한다
+### 렌더러 플래그
+
+| 플래그 | 기본 | 환경변수 |
+|---|---|---|
+| `--wrap-text` | on | `OPENCOLE_WRAP_TEXT` |
+| `--extra-fonts` | on | `OPENCOLE_EXTRA_FONTS` |
+| `--apply-opacity` | off | `OPENCOLE_APPLY_OPACITY` |
+
+기본값 셋이 학습 캔버스와 같다. **바꾸면 모델이 학습 때와 다른 그림을 보므로** 의도적으로만 건드린다.
+`--apply-opacity on` 은 예측 렌더에는 효과가 없다 — 모델이 opacity 를 내지 않아 항상 1.0 이 채워진다.
+GT 를 원본에 충실하게 렌더할 때만 의미가 있다.
+
+렌더러는 이 값을 **import 시점에 한 번** 읽어 모듈 상수로 굳히므로, 파이프라인은 argparse 보다 먼저
+argv 를 훑어 opencole 이 로드되기 전에 적용한다(`_renderer_overrides` → `renderer_env.pin`).
+실제 적용값은 시작할 때 `[renderer] {...}` 로 찍히고 `run_config.json` 에도 남는다.
+
+### 기본값은 파이프라인이 고정한다
 
 학습 캔버스는 `WRAP_TEXT=1`, `EXTRA_FONTS=1`, `APPLY_OPACITY=unset` 으로 렌더됐다
 (`DATA_GENERATION_PIPELINE/runs/train_curated_final/launch_full_train_qwen27b*.sh`). 추론도 같아야
-모델이 학습 때와 같은 그림을 본다. 현재는 요청에 따라 `APPLY_OPACITY=1` 로 켜 두었다 — 캔버스와
-어긋나는 유일한 플래그지만 crello 요소 중 opacity ≠ 1 인 것이 1.2% 뿐이라 실제로 달라지는 디자인은
-적다. 엄밀히 맞추려면 캔버스를 다시 렌더해야 한다.
+모델이 학습 때와 같은 그림을 본다. 세 값 그대로 고정한다.
 
 `setup_env.sh` 는 프로파일마다 이 값을 다르게 export 하므로(예: `original` 은 `EXTRA_FONTS` 를 켜지
 않아 폰트 5종이 Montserrat 로 폴백된다) 어떤 프로파일을 source 했는지에 결과가 좌우되면 안 된다.
@@ -383,10 +397,11 @@ planner 는 turn 마다 1561 → 4034 토큰, predictor 는 661 → 2216 토큰�
     POST 가 422 로 떨어진다.
 13. `pkill -f` 는 자기 자신을 잡는다. 프로세스 정리는
     `ps -eo pid,args | awk '$2=="python" && /패턴/ {print $1}'` 로.
-14. **`APPLY_OPACITY` 를 켜면 예측 렌더가 백지가 될 수 있다.** 렌더러가 `example["opacity"]` 를
+14. **`APPLY_OPACITY` 를 켜면 예측 렌더가 백지가 됐었다.** 렌더러가 `example["opacity"]` 를
     읽는데 예측에는 그 필드가 없어서 `render()` 전체가 `KeyError('opacity')` 로 죽고, 파이프라인은
-    "6/6 배정, fallback 0" 이라 **성공을 보고하면서 순백 이미지를 낸다**. `convert_for_renderer`
-    가 1.0 을 채우도록 고쳐 두었다. 캔버스가 비어 보이면 여기부터 의심한다.
+    "6/6 배정, fallback 0" 이라 **성공을 보고하면서 순백 이미지를 냈다**. 지금은 플래그가 꺼져 있고
+    `convert_for_renderer` 도 1.0 을 채우므로 켜도 죽지는 않지만, 예측에는 적용할 opacity 가 없어
+    효과도 없다. 캔버스가 비어 보이면 이 계열을 먼저 의심한다.
 15. **`conda run` 으로 orchestrator 를 부르지 않는다.** `--n` 을 자기 `--name` 의 약자로 읽는다.
     env 의 python 을 직접 부른다.
 16. **`jaeho_qwen` 에 이 저장소 패키지는 editable 로, `--no-deps` 로 설치한다.** 그냥 설치하면

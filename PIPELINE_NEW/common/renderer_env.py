@@ -14,10 +14,9 @@ so inference has to render the same way or the model is looking at a different p
 trained on. `OPENCOLE_EXTRA_FONTS` is the easy one to miss: without it five font families fall back
 to Montserrat and the text simply looks different.
 
-`OPENCOLE_APPLY_OPACITY` is now pinned ON by request, which is the one flag that does NOT match the
-canvases above. Only 1.2% of crello elements have a non-unit opacity, so the two renderings differ
-on few designs -- but they do differ, and the honest fix is to re-render the training canvases with
-opacity on before trusting a checkpoint trained against them.
+`OPENCOLE_APPLY_OPACITY` stays off, matching the canvases above. It has no effect on a prediction
+anyway: the model emits no opacity, so `convert_for_renderer` supplies 1.0 and the flag is a no-op
+here. Turning it on only matters where a real opacity value exists -- rendering crello GT.
 
 These are SET, not defaulted, on purpose. `setup_env.sh` exports the flags per profile, and the
 profile a user happens to source (`original` sets neither of these the way we need) would otherwise
@@ -30,21 +29,29 @@ import os
 REQUIRED = {
     "OPENCOLE_WRAP_TEXT": "1",
     "OPENCOLE_EXTRA_FONTS": "1",
-    "OPENCOLE_APPLY_OPACITY": "1",
 }
-UNSET = ()
+UNSET = ("OPENCOLE_APPLY_OPACITY",)
 
 
-def pin() -> dict:
-    """Apply the flags and return {name: (before, after)} for logging."""
+def pin(overrides: dict | None = None) -> dict:
+    """Apply the flags and return {name: (before, after)} for logging.
+
+    `overrides` maps a flag to the value it should take, or to None to unset it, and wins over the
+    defaults above. Call it again with overrides before anything imports opencole -- the renderer
+    reads these once at import and freezes them into module constants.
+    """
+    plan = {k: v for k, v in REQUIRED.items()}
+    plan.update({k: None for k in UNSET})
+    plan.update(overrides or {})
+
     changed = {}
-    for k, v in REQUIRED.items():
+    for k, v in plan.items():
         before = os.environ.get(k)
-        os.environ[k] = v
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
         changed[k] = (before, v)
-    for k in UNSET:
-        before = os.environ.pop(k, None)
-        changed[k] = (before, None)
     return changed
 
 

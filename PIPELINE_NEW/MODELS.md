@@ -149,10 +149,10 @@ judge 는 별도 프로세스·별도 GPU 이고 HTTP 로만 붙으므로 env �
 세 모델과 별개로, 렌더는 `PIPELINE_NEW/common/renderer_env.py` 가 import 시점에 고정한다:
 
 ```
-OPENCOLE_WRAP_TEXT=1  OPENCOLE_EXTRA_FONTS=1  OPENCOLE_APPLY_OPACITY=1
+OPENCOLE_WRAP_TEXT=1  OPENCOLE_EXTRA_FONTS=1   (APPLY_OPACITY 은 unset)
 ```
 
-`APPLY_OPACITY` 를 켜면 렌더러가 `example["opacity"]` 를 읽는데, 예측에는 그 필드가 없다.
-`crello.util.convert_for_renderer` 가 1.0(완전 불투명)을 채우도록 해 두었다 — 이게 없으면
-`render()` 전체가 `KeyError('opacity')` 로 죽고 **파이프라인은 "성공"이라 보고하면서 순백
-이미지를 낸다.** 조용히 틀리는 종류라 캔버스가 비어 보이면 여기를 먼저 의심한다.
+학습 캔버스가 그 조합으로 렌더됐다. `APPLY_OPACITY` 를 켜면 렌더러가 `example["opacity"]` 를 읽는데
+예측에는 그 필드가 없어서 예전에 `render()` 전체가 `KeyError('opacity')` 로 죽었고, 파이프라인은
+**"성공"이라 보고하면서 순백 이미지를 냈다.** `crello.util.convert_for_renderer` 가 1.0 을 채우도록
+고쳐 두었으므로 이제는 켜도 죽지 않지만, 예측에 적용할 opacity 자체가 없어 효과도 없다.

@@ -40,9 +40,37 @@ def _select_predictor_gpu(argv):
     os.environ["CUDA_VISIBLE_DEVICES"] = "5"
 
 
+def _renderer_overrides(argv):
+    """Read the renderer flags out of argv, before opencole freezes them at import.
+
+    Values are the strings the renderer itself parses: WRAP_TEXT treats "0" as off and anything
+    else (including unset) as on, while the other two need "1" to be on and are unset otherwise.
+    """
+    spec = {"--wrap-text": ("OPENCOLE_WRAP_TEXT", "1", "0"),
+            "--extra-fonts": ("OPENCOLE_EXTRA_FONTS", "1", None),
+            "--apply-opacity": ("OPENCOLE_APPLY_OPACITY", "1", None)}
+    out = {}
+    for flag, (env, on, off) in spec.items():
+        val = None
+        if flag in argv:
+            val = argv[argv.index(flag) + 1]
+        else:
+            for a in argv:
+                if a.startswith(flag + "="):
+                    val = a.split("=", 1)[1]
+        if val is None:
+            continue
+        if val not in ("on", "off"):
+            raise SystemExit(f"{flag} takes on|off, got {val!r}")
+        out[env] = on if val == "on" else off
+    return out
+
+
 _select_predictor_gpu(sys.argv)
 
 from common import renderer_env  # noqa: E402  -- must precede any opencole import
+
+renderer_env.pin(_renderer_overrides(sys.argv))
 
 from clients_planner import PlannerClient  # noqa: E402
 from common import design_data, parsing  # noqa: E402
@@ -359,6 +387,12 @@ def main():
     # --- judge: vLLM's served name, checked against /v1/models
     ap.add_argument("--judge-url", default="http://127.0.0.1:18011")
     ap.add_argument("--judge-model", default="qwen3.5-9b-judge")
+    # renderer: defaults reproduce the canvases the models trained on. Changing one means the
+    # model sees a different picture than it did in training, so it is a deliberate act.
+    ap.add_argument("--wrap-text", choices=("on", "off"), default="on")
+    ap.add_argument("--extra-fonts", choices=("on", "off"), default="on")
+    ap.add_argument("--apply-opacity", choices=("on", "off"), default="off",
+                    help="predictions carry no opacity, so this only matters for GT-style renders")
     ap.add_argument("--fill-missing", choices=["center", "none"], default="center")
     ap.add_argument("--intention-map", default=None)
     ap.add_argument("--resume", action="store_true")
