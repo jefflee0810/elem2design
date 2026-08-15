@@ -21,44 +21,65 @@ planner 가 자기 계획이 실제로 어떻게 그려졌는지 보고 다음 �
 
 ---
 
-## 1. 구성 — 프로세스 3개
-
-환경이 갈려서 한 프로세스에 못 올린다. predictor 의 `llava` 는 transformers 4.44.2 에서만 돌고
-(`llava_llama.py` 가 5.x 에서 사라진 `return_dict`/`output_attentions` 를 `super().forward` 로
-넘긴다), planner·judge 는 5.3.0 이 필요하다.
+## 1. 구성 — 프로세스 3개, env 2개
 
 | 역할 | 모델 | env | GPU | 형태 |
 |---|---|---|---|---|
-| planner | Qwen3-VL-8B + LoRA + vision merger | `e2d_junhwan` | 4 | HTTP 서버 :18010 |
-| predictor | LLaVA-Llama-3.1-8B + LoRA | `e2d` | 5 | orchestrator 안에서 in-process |
+| planner | Qwen3-VL-8B + LoRA + vision merger | `jaeho_qwen` | 4 | HTTP 서버 :18010 |
+| predictor | Qwen3-VL-8B + LoRA (기본) | `jaeho_qwen` | 5 | orchestrator 안에서 in-process |
 | judge | Qwen3.5-9B | `e2d_junhwan` | 6 | vLLM OpenAI 서버 :18011 |
 
-렌더러(`crello.util`)가 `e2d` 에만 설치돼 있어 orchestrator 를 `e2d` 에 두고, planner·judge 는
-HTTP 로 부른다. judge 는 OpenAI 프로토콜이라 `--judge-url` / `--judge-model` 만 바꾸면 외부 API 로
+planner 와 predictor 는 같은 env 를 쓴다. judge 만 따로인 이유는 **vllm 0.23.0 이
+`torch==2.11.0` 을 고정하고 `transformers 5.3.*` 을 명시적으로 배제**하는데, 그 5.3.0 이 정확히
+predictor 가 필요로 하는 버전이기 때문이다. 별도 프로세스·별도 GPU 에 HTTP 로만 붙으므로 운영상
+불편은 없다. judge 는 OpenAI 프로토콜이라 `--judge-url` / `--judge-model` 만 바꾸면 외부 API 로
 교체된다.
+
+predictor 는 백엔드가 둘이다.
+
+| | `qwen` (기본) | `llava` |
+|---|---|---|
+| 모델 | Qwen3-VL-8B + LoRA | LLaVA-Llama-3.1-8B + LoRA |
+| env | `jaeho_qwen` (transformers 5.3.0) | `e2d` (transformers 4.44.2) |
+| 좌표 | **픽셀** (`"left":216`) | **pos token** (`"left":"pos_40"`) |
+| 세션 | `predictor_session_qwen.py` | `predictor_session.py` |
+
+이 둘은 한 env 에 못 올린다 — `llava_llama.py` 의 `forward` 가 5.x 에서 사라진
+`return_dict`/`output_attentions` 를 `super().forward` 로 넘긴다.
+
+좌표 형식이 달라도 **파싱·렌더는 분기가 없다**. `parsing._clamp_pos` 가 숫자를 그대로 통과시키고
+`unmap_pos_tokens` 는 문자열에 `pos_` 가 없으면 no-op 이다.
+
+모델을 바꾸는 방법과 Qwen predictor 를 새로 붙일 때 맞춰야 하는 것들은 **`MODELS.md`** 에 있다.
 
 ---
 
 ## 2. 실행
 
 ```bash
-# 서버 2개 (한 번만)
-bash PIPELINE_NEW/servers/launch_all.sh
-#   개별 실행: run_planner.sh (GPU4) / run_judge.sh (GPU6)
-#   준비 확인: curl :18010/health , curl :18011/v1/models   (로딩에 수 분)
+# 서버 2개 (한 번만) — 로딩에 수 분, curl :18010/health · :18011/v1/models 로 확인
+PLANNER_GPU=4 bash PIPELINE_NEW/servers/run_planner.sh
+JUDGE_GPU=6   bash PIPELINE_NEW/servers/run_judge.sh
 
 # orchestrator
-source setup_env.sh
-export CUDA_VISIBLE_DEVICES=5          # torch import 보다 먼저
 cd /home/cvlab19/project/jaeho/elem2design
-python PIPELINE_NEW/run_pipeline.py \
+export CUDA_VISIBLE_DEVICES=5          # torch import 보다 먼저
+/home/cvlab19/anaconda3/envs/jaeho_qwen/bin/python PIPELINE_NEW/run_pipeline.py \
     --split test --ids 5faaae28a637ee11e3f8dd9d \
-    --n 3 --out-dir PIPELINE_NEW/OUTPUTS/run1
+    --n 3 --predictor-backend qwen \
+    --out-dir /data/jaeho/jaeho/RESULTS/PIPELINE_TEST/run5
 ```
+
+**`conda run` 을 쓰면 안 된다** — `--n` 을 자기 `--name` 의 약자로 읽고 죽는다. env 의 python 을
+직접 부른다. `llava` 백엔드로 돌릴 때만 `source setup_env.sh` 후 `e2d` 의 python 을 쓴다.
 
 | 플래그 | 기본값 | 설명 |
 |---|---|---|
 | `--n` | 3 | turn 당 predictor 샘플 수 |
+| `--predictor-backend` | qwen | `qwen` \| `llava` |
+| `--predictor-model` | 백엔드 기본값 | predictor 체크포인트 |
+| `--planner-model` | — | 넣으면 `/health` 와 대조해 다르면 **중단** |
+| `--judge-model` | qwen3.5-9b-judge | `/v1/models` 와 대조해 다르면 중단 |
 | `--out-dir` | (필수) | turn 별 렌더·프롬프트·로그가 여기 쌓인다 |
 | `--split` / `--ids` | test | 대상 샘플 |
 | `--start` / `--first-n` | 0 / 전체 | **데이터셋 순서**로 건너뛰기·개수 제한 (알파벳 정렬 아님) |
@@ -79,7 +100,9 @@ python PIPELINE_NEW/run_pipeline.py \
 
 학습 캔버스는 `WRAP_TEXT=1`, `EXTRA_FONTS=1`, `APPLY_OPACITY=unset` 으로 렌더됐다
 (`DATA_GENERATION_PIPELINE/runs/train_curated_final/launch_full_train_qwen27b*.sh`). 추론도 같아야
-모델이 학습 때와 같은 그림을 본다.
+모델이 학습 때와 같은 그림을 본다. 현재는 요청에 따라 `APPLY_OPACITY=1` 로 켜 두었다 — 캔버스와
+어긋나는 유일한 플래그지만 crello 요소 중 opacity ≠ 1 인 것이 1.2% 뿐이라 실제로 달라지는 디자인은
+적다. 엄밀히 맞추려면 캔버스를 다시 렌더해야 한다.
 
 `setup_env.sh` 는 프로파일마다 이 값을 다르게 export 하므로(예: `original` 은 `EXTRA_FONTS` 를 켜지
 않아 폰트 5종이 Montserrat 로 폴백된다) 어떤 프로파일을 source 했는지에 결과가 좌우되면 안 된다.
@@ -208,8 +231,9 @@ geometry 정규화가 필요한 이유: 모델이 가끔 `"height":"394"` 처럼
 ## 7. 결과 뷰어
 
 ```bash
-source setup_env.sh
-python PIPELINE_NEW/serve_results.py --run <out-dir> --port 8610
+# 어느 env 든 된다 (renderer 와 wrap 헬퍼만 쓴다)
+/home/cvlab19/anaconda3/envs/jaeho_qwen/bin/python \
+    PIPELINE_NEW/serve_results.py --run <out-dir> --port 8610
 ```
 
 - **목록**: 디자인별 **GT | 예측** 썸네일 쌍 + turn 수 / 배치 수 / fallback. `wrap 의심 많은 순` 으로
@@ -286,10 +310,15 @@ python PIPELINE_NEW/smoke.py --stage judge       # judge 서버 필요
 지금까지의 대화 전체다. 재구성해서 파일로 뽑으려면:
 
 ```bash
-conda run -n e2d_junhwan python PIPELINE_NEW/dump_conversation.py --who planner \
-    --run <run> --design <id> --out PIPELINE_NEW/examples
-python PIPELINE_NEW/dump_conversation.py --who predictor --run <run> --design <id> --out ...
+PY=/home/cvlab19/anaconda3/envs/jaeho_qwen/bin/python
+$PY PIPELINE_NEW/dump_conversation.py --who planner --run <run> --design <id> --out PIPELINE_NEW/examples
+$PY PIPELINE_NEW/dump_conversation.py --who predictor --run <run> --design <id> --out ...
 ```
+
+`--who` 로 나눈 이유는 두 토크나이저가 각자의 env 에서만 로드되기 때문이었다. planner 와 predictor
+가 같은 env 로 합쳐진 지금은 llava 백엔드로 뽑을 때만 `e2d` 가 필요하다.
+그리고 `examples/pipeline_deck.pdf` 는 이 파이프라인을 실제 실행 산출물로 따라가는 17쪽 발표
+자료다 (`build_assets.py` → `build_deck.py` → `to_pdf.py` 로 다시 만들 수 있다).
 
 `PIPELINE_NEW/examples/` 에 `5a13faffd8141396fe9968a2` 예시가 들어 있다 (4 turn).
 planner 는 turn 마다 1561 → 4034 토큰, predictor 는 661 → 2216 토큰으로 누적된다.
@@ -305,12 +334,17 @@ planner 는 turn 마다 1561 → 4034 토큰, predictor 는 661 → 2216 토큰�
 3. `pos_N ↔ px`: `px = round(N/223 * dim)`. left/width 는 폭, top/height 는 높이 기준.
 4. `order` 는 **디자인 전역 z-rank** 다. 그룹이 z 로 교차하므로 렌더 직전에 누적 문자열 **전체**를
    `reorder_elements_by_order_global` 에 통과시킨다. 매 turn 다시.
-5. **predictor N 샘플은 `generate(num_return_sequences=N)` 한 번**으로 얻는다.
-   `LlavaLlamaForCausalLM.generate` 가 이미지를 `inputs_embeds` 로 합친 뒤 `super().generate` 를
-   부르므로 시퀀스 확장이 정상 동작하고 vision tower·prefill 이 1회로 끝난다. 그리고
-   `inputs_embeds` 로 생성하므로 출력은 **새 토큰만** 나온다(프롬프트 접두를 자르면 안 된다).
+5. **predictor N 샘플은 `generate(num_return_sequences=N)` 한 번**으로 얻는다. 두 백엔드 모두
+   vision 인코딩과 prefill 이 1회로 끝난다. llava 는 이미지를 `inputs_embeds` 로 합친 뒤
+   `super().generate` 를 부르므로 출력이 **새 토큰만** 나오고(프롬프트 접두를 자르면 안 된다),
+   qwen 은 `input_ids` 로 생성하므로 `n_in` 만큼 잘라내야 한다.
 6. **`use_cache=True` 를 명시한다.** 체크포인트 `config.json` 이 `use_cache: false` 라 그대로 두면
    KV 캐시 없이 O(n²) 로 디코딩된다(기존 `llava/infer/infer.py` 도 같은 문제를 갖고 있다).
+6.5 **qwen predictor 는 `collapse_image_token_runs` 를 직접 불러야 한다.** 학습이
+   `--visual_pooling 64` 였고, 그 설정은 merger 출력을 64토큰으로 줄이는 것과 `<|image_pad|>` 런을
+   같은 길이로 줄이는 것 **두 가지**를 한다. forward 패치는 앞쪽만 하므로 추론에서 뒤쪽을 빠뜨리면
+   `Image features and image tokens do not match` 로 죽는다. 이미지 크기(`min 16384`,
+   `max 786432`, patch 16, `do_resize=False`)도 학습값과 같아야 한다.
 7. **planner 는 `chat_template.jinja` 를 쓰지 않는다.** 학습 시 raw `<|im_start|>` 문자열을 직접
    만들었고 system 메시지가 없다. `apply_chat_template` 을 쓰면 system 블록이 끼어든다.
 8. **`non_lora_state_dict.bin`(vision merger, 24 텐서) 을 반드시 싣는다.** `strict=False` 라 접두가
@@ -332,6 +366,19 @@ planner 는 turn 마다 1561 → 4034 토큰, predictor 는 661 → 2216 토큰�
     POST 가 422 로 떨어진다.
 13. `pkill -f` 는 자기 자신을 잡는다. 프로세스 정리는
     `ps -eo pid,args | awk '$2=="python" && /패턴/ {print $1}'` 로.
+14. **`APPLY_OPACITY` 를 켜면 예측 렌더가 백지가 될 수 있다.** 렌더러가 `example["opacity"]` 를
+    읽는데 예측에는 그 필드가 없어서 `render()` 전체가 `KeyError('opacity')` 로 죽고, 파이프라인은
+    "6/6 배정, fallback 0" 이라 **성공을 보고하면서 순백 이미지를 낸다**. `convert_for_renderer`
+    가 1.0 을 채우도록 고쳐 두었다. 캔버스가 비어 보이면 여기부터 의심한다.
+15. **`conda run` 으로 orchestrator 를 부르지 않는다.** `--n` 을 자기 `--name` 의 약자로 읽는다.
+    env 의 python 을 직접 부른다.
+16. **`jaeho_qwen` 에 이 저장소 패키지는 editable 로, `--no-deps` 로 설치한다.** 그냥 설치하면
+    의존성이 transformers 를 4.x 로 되돌린다. `.pth` 로 경로만 추가하는 것도 안 된다 —
+    `run_pipeline.py` 가 `sys.path.insert(0, PIPELINE_NEW)` 를 하는데 `PIPELINE_NEW/common` 과
+    `dataset/src/common` 이 둘 다 정규 패키지라 앞선 쪽이 이겨 `common.io` 를 못 찾는다.
+    editable 설치는 MetaPathFinder 를 등록해 경로 순서와 무관하게 잡는다.
+17. **`/mnt/ssd1` 은 재부팅 후 `/mnt/sda1` 이 됐다.** planner 체크포인트가 거기 있다.
+    `build_predict_agent_test.py` 에 옛 경로 참조가 아직 남아 있다.
 
 ### 품질에 관한 참고
 
