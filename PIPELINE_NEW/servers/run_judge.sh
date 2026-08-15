@@ -2,7 +2,9 @@
 # Qwen3.5-9B judge on GPU 6, served with vLLM's OpenAI-compatible API (env e2d_junhwan).
 # limit-mm-per-prompt must exceed N candidates + 1 previous canvas.
 set -euo pipefail
-SNAP=/data/jaeho/huggingface/hub/models--Qwen--Qwen3.5-9B/snapshots/c202236235762e1c871ad0ccb60c8ee5ba337b9a
+# JUDGE_MODEL is the weights dir, JUDGE_NAME the id the pipeline asks for (--judge-model)
+SNAP="${JUDGE_MODEL:-/data/jaeho/huggingface/hub/models--Qwen--Qwen3.5-9B/snapshots/c202236235762e1c871ad0ccb60c8ee5ba337b9a}"
+NAME="${JUDGE_NAME:-qwen3.5-9b-judge}"
 export CUDA_VISIBLE_DEVICES="${JUDGE_GPU:-6}"
 export HF_HOME=/data/jaeho/huggingface
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
@@ -16,7 +18,7 @@ export VLLM_USE_FLASHINFER_SAMPLER=0
 export NVCC_APPEND_FLAGS="-allow-unsupported-compiler"
 exec conda run --no-capture-output -n e2d_junhwan \
     vllm serve "$SNAP" \
-      --served-model-name qwen3.5-9b-judge \
+      --served-model-name "$NAME" \
       --host 127.0.0.1 --port "${JUDGE_PORT:-18011}" \
       --dtype bfloat16 \
       --max-model-len 16384 \

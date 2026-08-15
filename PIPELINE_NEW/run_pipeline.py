@@ -275,6 +275,39 @@ def run_design(record, session_factory, planner: PlannerClient, judge: JudgeClie
     return summary
 
 
+def _check_served(args):
+    """Abort if a server is answering with a different model than the run asked for.
+
+    Both servers outlive any single run, so the cheap mistake is pointing a sweep at a stale one and
+    only noticing in the results. `/health` (planner) and `/v1/models` (judge) both report identity.
+    """
+    import json
+    import urllib.request
+
+    def get(url):
+        with urllib.request.urlopen(url, timeout=20) as r:
+            return json.load(r)
+
+    if args.planner_model:
+        try:
+            served = get(f"{args.planner_url.rstrip('/')}/health").get("model", "")
+        except Exception as exc:
+            raise SystemExit(f"planner unreachable at {args.planner_url}: {exc}")
+        if os.path.abspath(served) != os.path.abspath(args.planner_model):
+            raise SystemExit(f"planner serves {served!r} but --planner-model is "
+                             f"{args.planner_model!r}; restart the server or drop the flag")
+        print(f"[planner] serving {served}")
+
+    try:
+        names = [m["id"] for m in get(f"{args.judge_url.rstrip('/')}/v1/models").get("data", [])]
+    except Exception:
+        names = None
+    if names is not None and args.judge_model not in names:
+        raise SystemExit(f"judge serves {names} but --judge-model is {args.judge_model!r}")
+    if names:
+        print(f"[judge] serving {args.judge_model}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", default="test", choices=["train", "test"])
@@ -284,11 +317,19 @@ def main():
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--n", type=int, default=3, help="predictor samples per turn")
     ap.add_argument("--max-turns", type=int, default=0)
-    ap.add_argument("--predictor-model", default=None)
+    # --- predictor: loaded in this process, so the flag fully determines it
+    ap.add_argument("--predictor-backend", choices=("llava", "qwen"), default="qwen",
+                    help="qwen = Qwen3-VL checkpoint (pixel coords); llava = LLaVA (pos_N tokens)")
+    ap.add_argument("--predictor-model", default=None,
+                    help="checkpoint dir; defaults to the backend's DEFAULT_MODEL")
     ap.add_argument("--predictor-temperature", type=float, default=1.0)
     ap.add_argument("--predictor-top-p", type=float, default=0.95)
+    # --- planner: a server started separately; --planner-model asserts which one answered
     ap.add_argument("--planner-url", default="http://127.0.0.1:18010")
+    ap.add_argument("--planner-model", default=None,
+                    help="expected checkpoint; aborts if the server serves something else")
     ap.add_argument("--planner-retries", type=int, default=2)
+    # --- judge: vLLM's served name, checked against /v1/models
     ap.add_argument("--judge-url", default="http://127.0.0.1:18011")
     ap.add_argument("--judge-model", default="qwen3.5-9b-judge")
     ap.add_argument("--fill-missing", choices=["center", "none"], default="center")
@@ -322,15 +363,26 @@ def main():
         if not judge.ready():
             print("[warn] judge not ready; candidates will fall back to index 0")
 
+    _check_served(args)
     print(f"[renderer] {renderer_env.values()}")
-    from predictor_session import DEFAULT_MODEL, PredictorSession, load_predictor
-
-    model_path = args.predictor_model or DEFAULT_MODEL
-    tok, model, proc = load_predictor(model_path)
+    # the two backends live in different envs (llava pins transformers 4.44.2, qwen needs 5.3.0)
+    # and emit different coordinates: llava `pos_N` tokens, qwen raw pixels
+    if args.predictor_backend == "qwen":
+        from predictor_session_qwen import (DEFAULT_MODEL, QwenPredictorSession,
+                                            load_predictor)
+        model_path = args.predictor_model or DEFAULT_MODEL
+        proc, model = load_predictor(model_path)
+        make_session = lambda r: QwenPredictorSession(model, proc, r)   # noqa: E731
+    else:
+        from predictor_session import DEFAULT_MODEL, PredictorSession, load_predictor
+        model_path = args.predictor_model or DEFAULT_MODEL
+        tok, model, proc = load_predictor(model_path)
+        make_session = lambda r: PredictorSession(model, tok, proc, r)  # noqa: E731
 
     _dump(os.path.join(args.out_dir, "run_config.json"), {
         "argv": sys.argv, "split": args.split, "n": args.n,
-        "predictor_model": model_path, "planner_url": args.planner_url,
+        "predictor_model": model_path, "predictor_backend": args.predictor_backend,
+        "planner_model": args.planner_model, "planner_url": args.planner_url,
         "judge_url": args.judge_url, "judge_model": args.judge_model,
         "predictor_temperature": args.predictor_temperature,
         "renderer": renderer_env.values(),
@@ -358,7 +410,7 @@ def main():
         print(f"[{n}/{len(ids)}] {did}  {len(rec.element_ids)} elements")
         try:
             s = run_design(
-                rec, lambda r: PredictorSession(model, tok, proc, r),
+                rec, make_session,
                 planner, judge, args, out_dir,
             )
         except Exception as exc:

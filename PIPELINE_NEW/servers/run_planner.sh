@@ -8,5 +8,9 @@ export HF_HOME=/data/jaeho/huggingface
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 export PYTHONNOUSERSITE=1     # the Qwen env must not pick up ~/.local
 export PYTHONPATH="/home/cvlab19/project/junhwan/POSTERGEN/Qwen-VL-Series-Finetune/src:${PYTHONPATH:-}"
+# PLANNER_MODEL overrides the checkpoint; anything else can still be passed through as "$@"
+MODEL_ARG=()
+[ -n "${PLANNER_MODEL:-}" ] && MODEL_ARG=(--model "$PLANNER_MODEL")
 exec conda run --no-capture-output -n e2d_junhwan \
-    python "$HERE/planner_server.py" --port "${PLANNER_PORT:-18010}" "$@"
+    python "$HERE/planner_server.py" --port "${PLANNER_PORT:-18010}" \
+    "${MODEL_ARG[@]}" "$@"

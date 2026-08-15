@@ -22,7 +22,7 @@ import threading
 import time
 
 POSTERGEN_SRC = "/home/cvlab19/project/junhwan/POSTERGEN/Qwen-VL-Series-Finetune/src"
-DEFAULT_MODEL = ("/mnt/ssd1/junhwan/POSTERGEN/checkpoints/"
+DEFAULT_MODEL = ("/mnt/sda1/junhwan/POSTERGEN/checkpoints/"
                  "qwen3vl-8b-planner-w-retrieve-new-data-vision-frozen-6ep-b3")
 # from finetune_planner_w_retrieve_lora.sh -- resizing differently changes the patch grid
 IMAGE_MIN_PIXELS = 64 * 32 * 32
