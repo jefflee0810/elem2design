@@ -3,6 +3,9 @@
 Spoken to over the OpenAI chat-completions protocol, so the local Qwen3.5-9B vLLM server can be
 swapped for a hosted model by changing `--judge-url` and `--judge-model` alone.
 
+Candidates are numbered from 0, the same index as `cand_<k>.png` and as `judge.json`'s `chosen`,
+so nothing has to be converted between the prompt and the artifacts.
+
 The candidate images are interleaved with `[CANDIDATE k]` text parts rather than appended as a bare
 run of images. A model given N unlabelled images routinely returns an index that does not correspond
 to the image it described; the labels are what bind index to picture.
@@ -63,7 +66,7 @@ class JudgeClient:
         if previous_canvas and os.path.exists(previous_canvas):
             block_lines.append("[CANVAS BEFORE THIS TURN]\n<image>\n")
             images.append(previous_canvas)
-        for k, p in enumerate(candidate_paths, start=1):
+        for k, p in enumerate(candidate_paths):      # 0-based, matching cand_<k>.png on disk
             block_lines.append(f"[CANDIDATE {k}]\n<image>\n")
             images.append(p)
 
@@ -74,6 +77,7 @@ class JudgeClient:
             "target_group_elements": target_lines,
             "candidate_block": "\n".join(block_lines),
             "n_candidates": str(n),
+            "max_candidate": str(n - 1),
         })
 
         # split on the slots so each image becomes its own content part, in order

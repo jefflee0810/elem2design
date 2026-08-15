@@ -34,9 +34,9 @@ earlier ones.
 Judge ONLY this group's placement. The design is being built one group at a time, so empty regions
 are expected — never penalise a candidate for elements that have not been placed yet.
 
-If two candidates are genuinely indistinguishable, pick the lower number.
+Candidates are numbered from 0. If two are genuinely indistinguishable, pick the lower number.
 
 [OUTPUT]
 Return exactly one JSON object and nothing else. No Markdown, no explanation outside the JSON.
 
-{"choice": <integer from 1 to $n_candidates>, "reason": "<one short sentence>"}
+{"choice": <integer from 0 to $max_candidate>, "reason": "<one short sentence>"}

@@ -392,7 +392,10 @@ planner 는 turn 마다 1561 → 4034 토큰, predictor 는 661 → 2216 토큰�
    `conda run` 이 env 의 gcc 14.3 을 PATH 앞에 놓고 CUDA 12.4 의 nvcc 는 gcc>13 을 거부한다.
    `NVCC_PREPEND_FLAGS` 로 `-ccbin` 을 줘도 flashinfer 가 뒤에 자기 것을 붙여 이긴다.
    `VLLM_USE_FLASHINFER_SAMPLER=0` 으로 컴파일 자체를 피한다(`servers/run_judge.sh`).
-11. **judge 후보 이미지는 `[CANDIDATE k]` 라벨과 교차**해서 보낸다. 라벨 없이 N장을 붙이면 모델이
+11. **judge 후보 이미지는 `[CANDIDATE k]` 라벨과 교차**해서 보내고, `k` 는 **0 부터** 센다 —
+    `cand_<k>.png` 및 `judge.json` 의 `chosen` 과 같은 번호라 변환이 없다(예전에는 1 부터 세고
+    파서가 1 을 뺐는데, `judge_raw.txt` 의 `"choice": 2` 와 `judge.json` 의 `"chosen": 1` 이
+    나란히 놓여 읽는 사람이 헷갈렸다). 라벨 없이 N장을 붙이면 모델이
     설명한 이미지와 다른 인덱스를 반환하는 일이 흔하다.
 12. FastAPI 라우트의 pydantic 모델은 **모듈 레벨**에 둔다. `from __future__ import annotations` 와
     함께 함수 안에 정의하면 FastAPI 가 타입을 못 찾아 body 를 query 파라미터로 취급하고, 모든

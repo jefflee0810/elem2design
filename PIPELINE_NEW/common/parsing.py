@@ -269,21 +269,34 @@ def fill_missing(cand: Candidate, target_ids, record, gt_attrs=None, next_order:
 
 
 def parse_judge_choice(raw: str, n: int, default: int = 0):
-    """(index0, mode). Never raises -- the judge must not be able to stall the loop."""
+    """(index0, mode). Never raises -- the judge must not be able to stall the loop.
+
+    The prompt numbers candidates from 0, so `choice` is used as-is. A value of exactly `n` is read
+    as a 1-based answer from a model that ignored the instruction: that is the only number which
+    cannot be a valid 0-based index, so the reading is unambiguous.
+    """
     text = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.DOTALL).strip()
+
+    def coerce(k):
+        if 0 <= k < n:
+            return k
+        return n - 1 if k == n else None
+
     obj = _balanced_json(text)
     if isinstance(obj, dict) and "choice" in obj:
         try:
-            k = int(obj["choice"])
-            if 1 <= k <= n:
-                return k - 1, "json"
+            k = coerce(int(obj["choice"]))
+            if k is not None:
+                return k, "json"
         except (TypeError, ValueError):
             pass
     m = re.search(r'"choice"\s*:\s*(\d+)', text)
-    if m and 1 <= int(m.group(1)) <= n:
-        return int(m.group(1)) - 1, "regex"
+    if m:
+        k = coerce(int(m.group(1)))
+        if k is not None:
+            return k, "regex"
     for m in re.finditer(r"\b(\d+)\b", text):
-        k = int(m.group(1))
-        if 1 <= k <= n:
-            return k - 1, "loose"
+        k = coerce(int(m.group(1)))
+        if k is not None:
+            return k, "loose"
     return default, "fallback"
