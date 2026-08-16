@@ -14,10 +14,21 @@ that puts the broken samples first instead of making you scroll for them.
 
 `/bbox` overlays the predicted TEXT boxes on the final render, which is what makes a bad wrap obvious
 -- you can see the box the text was forced into.
+
+Browsing speed comes from two things, because a run's images are big and numerous (367 designs at
+~450 KB per render meant 324 MB for one look at the index, re-fetched in full every time you came
+back from a design page):
+
+  * `?w=N` on any image route serves a downscaled JPEG instead, cached on disk under `<run>/.thumbs`.
+    The grid asks for 320px-wide thumbs, which is ~30x less to move.
+  * every image answers with an ETag and `immutable`, so returning to the index costs nothing --
+    a finished run's files never change, and the ETag covers mtime+size for one that is still being
+    written.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import io
 import json
@@ -45,6 +56,101 @@ CURATED = "/home/cvlab19/project/junhwan/POSTERGEN/DATA_GENERATION_PIPELINE/data
 # The GT render is the curated one -- the same annotation the models were trained against.
 GT_RENDER = "/data2/jaeho/crello_images_revised/{did}/layer_4.png"
 _GPT_ELE = re.compile(r'\{[^{}]*?"index"[^{}]*?\}')
+
+
+GRID_W = 320      # index cards render at ~230px, so this still has room on a retina screen
+CAND_W = 460      # candidate strip on the design page
+ELEM_W = 200      # the little element assets
+
+
+class Thumbs:
+    """Downscaled JPEGs of the run's images, memoised in RAM and on disk.
+
+    Keyed by the source's (mtime, size) as well as its path, so re-running a design invalidates its
+    thumbs rather than serving the previous run's picture. Alpha is flattened onto white because
+    that is the background the page shows them against anyway.
+    """
+
+    def __init__(self, root: str, enabled: bool = True):
+        self.dir = os.path.join(root, ".thumbs")
+        self.mem: dict[str, bytes] = {}
+        self.enabled = enabled
+        self.lock = threading.Lock()
+        if enabled:
+            try:
+                os.makedirs(self.dir, exist_ok=True)
+            except OSError:
+                self.dir = ""      # read-only run directory: RAM only, still fine
+
+    def key(self, path: str, width: int) -> str:
+        st = os.stat(path)
+        raw = f"{os.path.realpath(path)}|{st.st_mtime_ns}|{st.st_size}|{width}"
+        return hashlib.sha1(raw.encode()).hexdigest()
+
+    def get(self, path: str, width: int) -> bytes | None:
+        """Thumb bytes, or None to fall back to serving the original."""
+        if not self.enabled:
+            return None
+        try:
+            k = self.key(path, width)
+        except OSError:
+            return None
+        if k in self.mem:
+            return self.mem[k]
+        disk = os.path.join(self.dir, k + ".jpg") if self.dir else ""
+        if disk and os.path.exists(disk):
+            try:
+                with open(disk, "rb") as fh:
+                    body = fh.read()
+                self.mem[k] = body
+                return body
+            except OSError:
+                pass
+        body = self._make(path, width)
+        if body is None:
+            return None
+        self.mem[k] = body
+        if disk:
+            try:                                   # tmp+rename so a concurrent read never sees half
+                tmp = f"{disk}.{os.getpid()}.{threading.get_ident()}"
+                with open(tmp, "wb") as fh:
+                    fh.write(body)
+                os.replace(tmp, disk)
+            except OSError:
+                pass
+        return body
+
+    def _make(self, path: str, width: int) -> bytes | None:
+        from PIL import Image
+
+        try:
+            with Image.open(path) as im:
+                im.load()
+                if im.mode in ("RGBA", "LA", "P"):
+                    im = im.convert("RGBA")
+                    flat = Image.new("RGB", im.size, "white")
+                    flat.paste(im, mask=im.split()[-1])
+                    im = flat
+                else:
+                    im = im.convert("RGB")
+                if im.width > width:
+                    im = im.resize((width, max(1, round(im.height * width / im.width))),
+                                   Image.LANCZOS)
+                buf = io.BytesIO()
+                im.save(buf, format="JPEG", quality=82, optimize=True)
+                return buf.getvalue()
+        except Exception:
+            return None
+
+    def prewarm(self, jobs):
+        """Build the index's thumbs in the background so the first look is already fast."""
+        def work():
+            for path, width in jobs:
+                if os.path.exists(path):
+                    self.get(path, width)
+            print(f"[viewer] thumbs ready ({len(self.mem)} cached)")
+
+        threading.Thread(target=work, daemon=True).start()
 
 
 def px(value, dim):
@@ -87,8 +193,13 @@ class Run:
         if os.path.exists(cp):
             self.config = json.load(open(cp))
         self._wrap_cache: dict[str, dict] = {}
+        self._bbox_cache: dict[str, bytes] = {}
         self._gt: dict[str, dict] = {}
         self._gt_split = None
+        self.thumbs = Thumbs(root)
+
+    def gt_path(self, did):
+        return GT_RENDER.format(did=self.design_id(did) if did in self.ids else did)
 
     def sample_no(self, did):
         """The design's position in its split. From the directory prefix when a run wrote one,
@@ -217,6 +328,12 @@ class Run:
 
     # ------------------------------------------------------------------ bbox overlay
     def bbox_png(self, did) -> bytes:
+        """Memoised: this redraws the whole canvas, and the design page requests it on every visit."""
+        if did not in self._bbox_cache:
+            self._bbox_cache[did] = self._bbox_png(did)
+        return self._bbox_cache[did]
+
+    def _bbox_png(self, did) -> bytes:
         from PIL import Image, ImageDraw
 
         d = self.dir(did)
@@ -316,10 +433,10 @@ def index_html(run: Run, sort: str) -> bytes:
         fb = s.get("fallbacks") or 0
         cards.append(
             f"<div class='card'><a href='/d/{did}'><div class='pair'>"
-            f"<div><img loading='lazy' src='/gt/{did}'><div class='muted' "
-            f"style='font-size:10px'>GT</div></div>"
-            f"<div><img loading='lazy' src='/img/{did}/final.png'><div class='muted' "
-            f"style='font-size:10px'>pred</div></div></div></a>"
+            f"<div><img loading='lazy' width='{GRID_W}' src='/gt/{did}?w={GRID_W}'>"
+            f"<div class='muted' style='font-size:10px'>GT</div></div>"
+            f"<div><img loading='lazy' width='{GRID_W}' src='/img/{did}/final.png?w={GRID_W}'>"
+            f"<div class='muted' style='font-size:10px'>pred</div></div></div></a>"
             f"<div style='font-size:11px' class='muted'>"
             f"<b>#{run.sample_no(did)}</b> {esc(run.design_id(did))[:12]}…</div>"
             f"<div>{s.get('turns','?')}턴 · {s.get('assigned','?')}/{s.get('n_elements','?')}</div>"
@@ -405,7 +522,7 @@ def design_html(run: Run, did: str) -> bytes:
             cands.append(
                 f"<div class='{cls}'><div>cand {k}"
                 f"{' <span class=ok>← 선택</span>' if judge.get('chosen')==k else ''}</div>"
-                f"<img src='/img/{did}/{t}/cand_{k}.png'>"
+                f"<img loading='lazy' src='/img/{did}/{t}/cand_{k}.png?w={CAND_W}'>"
                 f"<div class='muted' style='font-size:11px'>coverage {cm.get('coverage','?')}"
                 f"{' · filled ' + str(cm.get('filled')) if cm.get('filled') else ''}"
                 f"{' · clamped ' + str(len(cm.get('clamped', []))) if cm.get('clamped') else ''}</div>"
@@ -428,7 +545,7 @@ def _group_elements_html(did, meta, element_ids) -> str:
             continue
         if texts[i] == "":
             cells.append(
-                f"<div class='el'><img loading='lazy' src='/asset/{did}/{i}'>"
+                f"<div class='el'><img loading='lazy' src='/asset/{did}/{i}?w={ELEM_W}'>"
                 f"<div class='muted'>el {i}</div></div>")
         else:
             body = html.escape(texts[i]).replace("\n", "<br>")
@@ -457,47 +574,76 @@ def make_handler(run: Run):
         def log_message(self, *a):
             pass
 
-        def _send(self, code, ctype, body):
+        def _send(self, code, ctype, body, *, etag=None, immutable=False):
+            # An ETag turns the back button into a 304 with no body; `immutable` skips even that
+            # round-trip, which is what makes returning to a 367-card index feel instant.
+            if etag and self.headers.get("If-None-Match") == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.end_headers()
+                return
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            if etag:
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable"
+                                 if immutable else "no-cache")
             self.end_headers()
             self.wfile.write(body)
+
+        def _send_html(self, body):
+            # revalidated, not cached: a run that is still being written should still show up
+            return self._send(200, "text/html; charset=utf-8", body,
+                              etag='W/"%s"' % hashlib.sha1(body).hexdigest()[:16])
+
+        def _send_image_file(self, path, width):
+            """The original, or a `?w=` thumb of it. Both are immutable for a given mtime+size."""
+            try:
+                st = os.stat(path)
+            except OSError:
+                return self._send(404, "text/plain", b"not found")
+            tag = f'"{st.st_mtime_ns:x}-{st.st_size:x}-{width or 0}"'
+            if self.headers.get("If-None-Match") == tag:
+                return self._send(304, "image/png", b"", etag=tag, immutable=True)
+            if width:
+                body = run.thumbs.get(path, width)
+                if body is not None:
+                    return self._send(200, "image/jpeg", body, etag=tag, immutable=True)
+            with open(path, "rb") as fh:
+                return self._send(200, "image/png", fh.read(), etag=tag, immutable=True)
 
         def do_GET(self):
             u = urllib.parse.urlparse(self.path)
             q = urllib.parse.parse_qs(u.query)
             try:
+                width = int(q["w"][0]) if q.get("w") else 0
+            except ValueError:
+                width = 0
+            try:
                 if u.path == "/":
-                    return self._send(200, "text/html; charset=utf-8",
-                                      index_html(run, q.get("sort", ["id"])[0]))
+                    return self._send_html(index_html(run, q.get("sort", ["id"])[0]))
                 if u.path.startswith("/d/"):
-                    return self._send(200, "text/html; charset=utf-8",
-                                      design_html(run, u.path[3:].strip("/")))
+                    return self._send_html(design_html(run, u.path[3:].strip("/")))
                 if u.path.startswith("/bbox/"):
-                    return self._send(200, "image/png", run.bbox_png(u.path[6:].strip("/")))
+                    body = run.bbox_png(u.path[6:].strip("/"))
+                    return self._send(200, "image/png", body, immutable=True,
+                                      etag='"%s"' % hashlib.sha1(body).hexdigest()[:16])
                 if u.path.startswith("/gt/"):
-                    d = u.path[4:].strip("/")
-                    p = GT_RENDER.format(did=run.design_id(d) if d in run.ids else d)
-                    if not os.path.exists(p):
-                        return self._send(404, "text/plain", b"no gt")
-                    with open(p, "rb") as fh:
-                        return self._send(200, "image/png", fh.read())
+                    return self._send_image_file(run.gt_path(u.path[4:].strip("/")), width)
                 if u.path.startswith("/asset/"):
                     did, _, idx = u.path[7:].strip("/").partition("/")
                     paths = run.meta(did).get("asset_paths") or []
                     i = int(idx)
-                    if not (0 <= i < len(paths)) or not os.path.exists(paths[i]):
+                    if not (0 <= i < len(paths)):
                         return self._send(404, "text/plain", b"no asset")
-                    with open(paths[i], "rb") as fh:
-                        return self._send(200, "image/png", fh.read())
+                    return self._send_image_file(paths[i], width)
                 if u.path.startswith("/img/"):
                     rel = urllib.parse.unquote(u.path[5:])
                     full = os.path.realpath(os.path.join(run.root, rel))
                     if not full.startswith(os.path.realpath(run.root)):
                         return self._send(403, "text/plain", b"nope")
-                    with open(full, "rb") as fh:
-                        return self._send(200, "image/png", fh.read())
+                    return self._send_image_file(full, width)
             except FileNotFoundError:
                 return self._send(404, "text/plain", b"not found")
             except Exception as exc:
@@ -515,9 +661,19 @@ def main():
     ap.add_argument("--run", required=True)
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8610)
+    ap.add_argument("--no-thumbs", action="store_true",
+                    help="serve full-resolution images everywhere (slow, but exact pixels)")
+    ap.add_argument("--no-prewarm", action="store_true",
+                    help="build thumbs on demand instead of up front")
     a = ap.parse_args()
     run = Run(a.run)
+    run.thumbs.enabled = not a.no_thumbs
     print(f"[viewer] {a.run}: {len(run.ids)} designs -> http://{a.host}:{a.port}/")
+    if run.thumbs.enabled and not a.no_prewarm:
+        jobs = [(p, GRID_W) for d in run.ids
+                for p in (run.gt_path(d), os.path.join(run.dir(d), "final.png"))]
+        print(f"[viewer] warming {len(jobs)} grid thumbs in {run.thumbs.dir or 'RAM'}")
+        run.thumbs.prewarm(jobs)
     ThreadingHTTPServer((a.host, a.port), make_handler(run)).serve_forever()
 
 
