@@ -75,6 +75,7 @@ renderer_env.pin(_renderer_overrides(sys.argv))
 from clients_planner import PlannerClient  # noqa: E402
 from common import design_data, parsing  # noqa: E402
 from common import prompt_render as pr  # noqa: E402
+from common import render_util  # noqa: E402
 from common.render_util import chunk, render_prediction  # noqa: E402
 from judge_client import JudgeClient  # noqa: E402
 
@@ -393,6 +394,12 @@ def main():
     ap.add_argument("--extra-fonts", choices=("on", "off"), default="on")
     ap.add_argument("--apply-opacity", choices=("on", "off"), default="off",
                     help="predictions carry no opacity, so this only matters for GT-style renders")
+    # must match what the predictor checkpoint was trained to emit -- see common/render_util.py.
+    # Getting it wrong renders every layer in the wrong z, and the canvas still looks plausible.
+    ap.add_argument("--order-mode", choices=render_util.ORDER_MODES, default=render_util.GLOBAL,
+                    help="global: `order` is a design-wide z-rank, sort the whole prediction "
+                         "(PIPELINE_NEW_PIXEL). group: `order` ranks within a group and the turn "
+                         "sequence stacks the groups (predictor_train_IG_order_pixel_sorted)")
     ap.add_argument("--fill-missing", choices=["center", "none"], default="center")
     ap.add_argument("--intention-map", default=None)
     ap.add_argument("--resume", action="store_true")
@@ -438,7 +445,9 @@ def main():
             print("[warn] judge not ready; candidates will fall back to index 0")
 
     _check_served(args)
+    render_util.set_order_mode(args.order_mode)
     print(f"[renderer] {renderer_env.values()}")
+    print(f"[renderer] order mode: {args.order_mode}")
     # the two backends live in different envs (llava pins transformers 4.44.2, qwen needs 5.3.0)
     # and emit different coordinates: llava `pos_N` tokens, qwen raw pixels
     if args.predictor_backend == "qwen":
@@ -462,7 +471,8 @@ def main():
         "judge_url": args.judge_url, "judge_model": args.judge_model,
         "predictor_temperature": args.predictor_temperature,
         "renderer": renderer_env.values(),
-        "order": "dataset (curated_final.json)",
+        "order_mode": args.order_mode,
+        "order": "dataset (curated_final.json)",   # design iteration order, unrelated to z
         "prompt_sha256": {p: pr.prompt_sha256(p) for p in
                           (pr.PLANNER_FIRST, pr.PLANNER_CONTINUE, pr.PREDICTOR_FIRST,
                            pr.PREDICTOR_CONTINUE, pr.JUDGE)},

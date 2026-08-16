@@ -142,6 +142,34 @@ argv 를 훑어 opencole 이 로드되기 전에 적용한다(`_renderer_overrid
 그래서 `common/renderer_env.py` 가 opencole import 전에 값을 **덮어쓴다**. 실제 적용값은 시작 시
 `[renderer] {...}` 로 찍히고 `run_config.json` 의 `renderer` 에도 남는다.
 
+### `--order-mode` — z 순서를 어떻게 읽을 것인가
+
+`render()` 는 예측 문자열에 **나타나는 순서대로** 그린다(`order` 필드는 element 스키마가 버린다).
+그래서 z 는 렌더 전에 문자열을 정렬해서 강제해야 하는데, `order` 가 무엇을 뜻하는지가 **체크포인트마다
+다르다**. `--order-mode` 로 고른다.
+
+| 모드 | `order` 의 의미 | 정렬 방식 | 학습 데이터 |
+|---|---|---|---|
+| `global` (기본) | 디자인 전역 z-rank | 누적 문자열 전체를 한 덩어리로 합쳐 정렬 | `predictor_train_*_pixel.json` |
+| `group` | group 안에서의 rank (매 turn 0부터) | turn chunk 안에서만 정렬, chunk 순서는 유지 | `predictor_train_IG_order_pixel_sorted.json` |
+
+`global` 에서는 turn 경계가 z 정보를 담지 않는다. 실측하면 group 끼리 z 로 교차하는 일이
+흔하다 — `qwen3_vl_pixel` 320개 기준 **요소의 36%(1242/3482), 디자인의 77%** 가 이미 캔버스에 놓인
+무언가의 **아래로** 들어간다. 그래서 매 turn 누적 전체를 다시 정렬한다(실측 319/319 정렬 성공,
+그중 297개는 실제로 순서가 바뀐다).
+
+`group` 에서는 group 간 z 를 turn 순서가 정한다. 학습 데이터가 각 turn 을 이미 오름차순으로
+내보내므로(80604/80604 turn 이 정확히 `0..n-1`) 사실상 예측 순서대로 그리면 되지만, 모델이 어쩌다
+순서를 어겨도 z 가 뒤집히지 않도록 chunk 내 정렬은 그대로 적용한다.
+
+두 모드는 `crello.util` 의 `reorder_elements_by_order_global` / `reorder_elements_by_order` 에
+각각 대응한다. **틀린 모드를 골라도 캔버스는 그럴듯하게 나오고 레이어만 틀린다** — 조용히 잘못되는
+종류라서 시작할 때 `[renderer] order mode: ...` 로 찍고 `run_config.json` 의 `order_mode` 에 남긴다
+(같은 파일의 `order` 는 디자인 처리 순서라 무관하다).
+
+`smoke.py --stage render` 에도 같은 플래그가 있고, 모드에 따라 **읽어들이는 GT json 도 함께 바뀐다** —
+global-order GT 를 group 모드로 렌더하면(혹은 그 반대) 틀린 그림으로 통과해버리기 때문이다.
+
 ---
 
 ## 3. 프롬프트
@@ -365,8 +393,9 @@ planner 는 turn 마다 1561 → 4034 토큰, predictor 는 661 → 2216 토큰�
    `[render_image[i] for i in 이미지요소]` 가 학습 `image` 배열과 일치했다.
 2. **이미지 요소 판별은 `render_text[i] == ""`.**
 3. `pos_N ↔ px`: `px = round(N/223 * dim)`. left/width 는 폭, top/height 는 높이 기준.
-4. `order` 는 **디자인 전역 z-rank** 다. 그룹이 z 로 교차하므로 렌더 직전에 누적 문자열 **전체**를
-   `reorder_elements_by_order_global` 에 통과시킨다. 매 turn 다시.
+4. `order` 의 의미는 **체크포인트마다 다르다** — 전역 z-rank(`--order-mode global`)이거나 group 내
+   rank(`group`)이다. 어느 쪽이든 렌더 직전에 누적 문자열을 다시 정렬해야 하고, 모드를 잘못 고르면
+   레이어만 틀린 그럴듯한 캔버스가 나온다. 위 「`--order-mode`」 참고.
 5. **predictor N 샘플은 `generate(num_return_sequences=N)` 한 번**으로 얻는다. 두 백엔드 모두
    vision 인코딩과 prefill 이 1회로 끝난다. llava 는 이미지를 `inputs_embeds` 로 합친 뒤
    `super().generate` 를 부르므로 출력이 **새 토큰만** 나오고(프롬프트 접두를 자르면 안 된다),

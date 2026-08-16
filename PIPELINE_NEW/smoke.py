@@ -23,8 +23,16 @@ from common import renderer_env  # noqa: E402  -- must precede any opencole impo
 
 from common import design_data, prompt_render as pr  # noqa: E402
 
-PLANNER_TRAIN = "/home/cvlab19/project/junhwan/POSTERGEN/data/train/planner_train.json"
-PREDICTOR_TRAIN = "/home/cvlab19/project/junhwan/POSTERGEN/data/train/predictor_train.json"
+TRAIN_DIR = "/home/cvlab19/project/junhwan/POSTERGEN/data/train"
+PLANNER_TRAIN = f"{TRAIN_DIR}/planner_train.json"
+# GT to render back. Which file is right depends on what `order` means, so it is keyed by the
+# render's order mode -- rendering group-order GT as global order (or vice versa) stacks the layers
+# wrong and the stage would "pass" on a wrong picture.
+PREDICTOR_TRAIN_BY_ORDER = {
+    "global": f"{TRAIN_DIR}/predictor_train.json",
+    "group": f"{TRAIN_DIR}/predictor_train_IG_order_pixel_sorted.json",
+}
+PREDICTOR_TRAIN = PREDICTOR_TRAIN_BY_ORDER["global"]
 DEFAULT_ID = "592d203395a7a863ddcd9df1"
 
 OK, BAD = "  ok  ", "  FAIL"
@@ -111,18 +119,18 @@ def _plan_from_predictor(entry, turn_index):
     return v[start:end]
 
 
-def stage_render(design_id: str) -> bool:
+def stage_render(design_id: str, order_mode: str = "global") -> bool:
     os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
     from common.render_util import render_prediction
 
     rec = design_data.load_records("train", [design_id])[design_id]
-    ptd = _find(PREDICTOR_TRAIN, design_id)
+    ptd = _find(PREDICTOR_TRAIN_BY_ORDER[order_mode], design_id)
     accum = "".join(
         f" ##### {ptd['conversations'][2 * t + 1]['value']} $$$$$ "
         for t in range(len(ptd["conversations"]) // 2)
     )
     out = "/tmp/smoke_render.png"
-    img = render_prediction(accum, rec)
+    img = render_prediction(accum, rec, order_mode=order_mode)
     img.save(out)
     import numpy as np
 
@@ -213,13 +221,15 @@ def main():
                     default="/data/jaeho/TRAINED_MODEL/Llama-3.1-8B_group_planning_multiturn_discretized_final/checkpoint-2840")
     ap.add_argument("--planner-url", default="http://127.0.0.1:18010")
     ap.add_argument("--judge-url", default="http://127.0.0.1:18011")
+    ap.add_argument("--order-mode", choices=sorted(PREDICTOR_TRAIN_BY_ORDER), default="global",
+                    help="also selects which predictor_train json the render stage reads back")
     a = ap.parse_args()
 
     print(f"=== stage: {a.stage}  design: {a.design_id} ===")
     if a.stage == "prompt":
         ok = stage_prompt(a.design_id)
     elif a.stage == "render":
-        ok = stage_render(a.design_id)
+        ok = stage_render(a.design_id, a.order_mode)
     elif a.stage == "predictor":
         ok = stage_predictor(a.design_id, a.n, a.predictor_model)
     elif a.stage == "planner":
