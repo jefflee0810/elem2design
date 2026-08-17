@@ -34,26 +34,32 @@ return dict(prompt=user_prompt, assistant=assistant_prompt)
 
 - `prompt` 는 **assistant 헤더까지만** 열어둔 문자열이다. 모델이 그 뒤를 채운다.
 - `assistant` 는 GT 답변인데, **학습 신호로 쓰이지 않는다.** reward 함수가 참조용으로 받을 뿐이다
-  (`accuracy_reward(completions, assistant, ...)`).
-- **`conversations[2]` 이후는 버려진다.** 이것이 멀티턴 이야기의 출발점이다.
+(`accuracy_reward(completions, assistant, ...)`).
+- `conversations[2]` **이후는 버려진다.** 이것이 멀티턴 이야기의 출발점이다.
+
+
 
 ### (2) 생성 — 프롬프트당 `--num_generations` 개
 
-`_generate_single_turn` 이 프롬프트를 `num_generations` 번 복제해 샘플링한다. 함수 이름 그대로
+복제는 **데이터로더가** 한다(`RepeatSampler(mini_repeat_count=num_generations)`). `_generate_single_turn`
+은 이미 G 번 복제되어 들어온 프롬프트 리스트를 그대로 `generate` 에 넘길 뿐이고, 함수 이름 그대로
 **single turn** 이다. 이미지는 `_current_images` 로 넘겨 `processor(..., do_resize=False)` 에 붙는다.
+GPU 에 어떻게 얹히는지는 §2 에서 따로 본다.
 
 스크립트의 `--num_generations 2` 는 그룹 크기다. 그룹 안에서 서로 비교하는 구조이므로 2 는 최소값이고
 (둘 중 하나는 평균보다 위, 하나는 아래) 보통 4~8 을 쓴다.
 
 ### (3) 보상 — `reward_funcs`
 
-`load_reward_funcs("train.reward_funcs")` 가 그 모듈에서 **이름이 `_reward` 로 끝나는 함수를 전부
+`load_reward_funcs("train.reward_funcs")` 가 그 모듈에서 **이름이** `_reward` **로 끝나는 함수를 전부
 자동 수집**한다. 정의된 줄 번호 순서를 유지한다. 현재 두 개가 있다:
 
-| 함수 | 하는 일 |
-|---|---|
+
+| 함수                | 하는 일                                                                       |
+| ----------------- | -------------------------------------------------------------------------- |
 | `accuracy_reward` | `completion` 과 GT `assistant` 를 비교. math_verify 가 있으면 수식 검증, 없으면 소문자 정확 일치 |
-| `format_reward` | `<think>...</think><answer>...</answer>` 형태인지 정규식 검사 |
+| `format_reward`   | `<think>...</think><answer>...</answer>` 형태인지 정규식 검사                       |
+
 
 호출 규약은 이렇다:
 
@@ -74,8 +80,8 @@ mean_grouped = rewards.view(-1, num_generations).mean(dim=1).repeat_interleave(n
 advantages   = rewards - mean_grouped          # scale_rewards 에 따라 std 로 나눔
 ```
 
-여기가 GRPO 의 핵심이자, 아래 멀티턴 논의의 제약이 나오는 곳이다. **어드밴티지는
-`(B*G,)` 짜리 스칼라 벡터**다 — 답변 하나에 숫자 하나.
+여기가 GRPO 의 핵심이자, 아래 멀티턴 논의의 제약이 나오는 곳이다. **어드밴티지는**
+`(B*G,)` **짜리 스칼라 벡터**다 — 답변 하나에 숫자 하나.
 
 같은 그룹의 답이 전부 같은 점수를 받으면 어드밴티지가 0 이 되어 그 그룹은 학습에 기여하지 않는다.
 **보상이 후보를 갈라야 신호가 생긴다.**
@@ -110,7 +116,7 @@ per_token_loss = -min(coef_1 * A, clip(coef_1) * A)
 --image_max_pixels $((256 * 28 * 28))
 ```
 
-우리 predictor 에 그대로 쓰면 **`--max_prompt_length 512` 에서 사고가 난다.** 실측한 첫 turn
+우리 predictor 에 그대로 쓰면 `--max_prompt_length 512` **에서 사고가 난다.** 실측한 첫 turn
 프롬프트가 2,416자(≈660토큰)이고 여기에 이미지가 20장 붙으면 pooling 후에도 수천 토큰이다.
 
 잘리는 방향이 특히 나쁘다. `_generate_single_turn` 은 프로세서에 `padding_side="left"` 와
@@ -126,22 +132,187 @@ per_token_loss = -min(coef_1 * A, clip(coef_1) * A)
 
 ---
 
-## 2. 멀티턴 predictor 에 턴별 보상을 줄 수 있는가
+## 2. 샘플이 GPU 에 어떻게 올라가는가
+
+SFT 는 단순하다 — GPU 하나가 `per_device_train_batch_size` 개를 forward 한다. GRPO 는 **단계마다
+배치 크기가 다르다.** 그리고 "그룹"은 GPU 입장에서 특별한 단위가 **아니다**.
+
+### 배치가 만들어지는 방식
+
+```python
+# GRPOConfig.__post_init__
+steps_per_generation   = gradient_accumulation_steps                    # 기본값
+generation_batch_size  = per_device_train_batch_size × num_processes × steps_per_generation
+assert generation_batch_size % num_generations == 0                     # 그룹이 쪼개지면 안 되니까
+```
+
+```python
+# _get_train_sampler
+RepeatSampler(mini_repeat_count=num_generations,
+              batch_size=generation_batch_size // num_generations, ...)
+```
+
+`mini_repeat_count` 가 핵심이다. 데이터로더는 **같은 프롬프트를 G 번 연속으로 흘려보낸다**:
+
+```
+prompt 스트림 : p0 p0 p1 p1 p2 p2 p3 p3 ...     (G=2)
+```
+
+즉 **그룹은 배치 안의 G 개의 연속된 행**일 뿐이고, 별도의 차원이나 별도의 forward 가 아니다.
+`_generate_and_score_completions` 도 `prompts = [x["prompt"] for x in inputs]` 로 그냥 받는다 —
+이미 복제된 상태로 온다.
+
+### 단계별 실제 배치 크기 (GPU 하나 기준)
+
+| 단계 | 한 번에 forward 되는 행 수 | SFT 와 비교 |
+|---|---|---|
+| **생성** (`generate`) | `per_device_train_batch_size × steps_per_generation` | **grad_accum 배 크다** |
+| 보상 계산 | (GPU 아님, reward 함수는 CPU) | — |
+| **학습** (loss forward/backward) | `per_device_train_batch_size` | 같다 |
+
+생성이 gradient accumulation 단위마다 도는 게 아니라 **`steps_per_generation` 스텝치를 한 번에**
+만들어 버퍼에 넣고(`_buffered_inputs`), 이후 accumulation 스텝들이 그 버퍼를 잘라 쓴다
+(`split_tensor_dict(generation_batch, steps_per_generation)`). 그래서 생성 단계의 배치가 가장 크다.
+
+기본 스크립트(`BPD=1, grad_accum=1, G=2`)로 4 GPU 를 쓰면
+`generation_batch_size = 1 × 4 × 1 = 4`, GPU 당 1행이다. 이때 G=2 짜리 그룹은 **GPU 2개에 걸친다** —
+문제는 없다. 보상을 전 프로세스에서 gather 한 뒤 그룹 정규화하고 다시 자기 몫만 잘라 간다
+(`process_slice`).
+
+우리 predictor 설정(예: `BPD=2, grad_accum=8`)이면 생성 배치가 GPU 당 **16행**이 된다. 이게 메모리
+피크를 만드는 지점이다.
+
+### "프롬프트가 같으니 prefill 이 더 싸지 않나" — 지금 경로에서는 아니다
+
+맞는 직관이지만 **이 구현에서는 실현되지 않는다.** TRL 에 중복 제거가 있긴 한데 **vLLM 경로에만**
+있다:
+
+```python
+# trl/trainer/grpo_trainer.py:1164 — use_vllm 일 때만
+ordered_set_of_prompts = all_prompts[:: self.num_generations]      # G 개 중 1개만 남기고
+... "n": self.num_generations                                       # vLLM 에 n 개 뽑으라고 맡긴다
+```
+
+이 저장소가 쓰는 `_generate_single_turn` 은 `transformers` 의 `generate` 를 직접 부르고,
+**복제된 G 행을 그대로 배치에 넣는다**. `num_return_sequences` 도 쓰지 않는다. 결과적으로:
+
+- **prefill 이 G 번 계산된다.** 내용이 같아도 배치의 다른 행이라 attention 이 따로 돈다.
+- **ViT 도 G 번 돈다.** `images = [example.get("images") for example in inputs]` 라 이미지도 행마다
+  복제되어 들어간다. (SFT 쪽에 넣었던 `qwen_dedup_images` 는 GRPO 경로에 없다.)
+- **KV 캐시도 G 배**다. 공유가 없다.
+
+그래서 GRPO 는 고유 샘플당으로 보면 SFT 보다 **비싸다**, 싸지 않다. 직관대로 아끼려면
+`--use_vllm True` 를 켜야 한다 — 그러면 프롬프트를 1번만 보내고 vLLM 이 prefix 캐시로 prefill 을
+공유한다. 다만 vllm 0.23 은 `torch==2.11` 을 고정하고 `transformers 5.3.*` 을 배제하므로
+`jaeho_qwen` 에 그대로 깔 수 없다 (`MODELS.md` 의 환경 분리 참고). 서버 모드
+(`--vllm_mode server`)로 별도 환경에 띄우는 것이 현실적인 우회로다.
+
+---
+
+## 3. 메모리는 얼마나 드는가
+
+Qwen3-VL-8B 실제 config 기준 (`L=36, hidden=4096, kv_heads=8, head_dim=128, vocab=151936`).
+
+### 토큰당 KV 캐시 — 생성 단계를 지배한다
+
+```
+2 (K,V) × 8 kv_heads × 128 head_dim × 2 bytes × 36 layers = 144 KB / token
+                                                          ≈ 141 MB / 1k tokens
+```
+
+우리 predictor 의 첫 turn 은 텍스트 ≈660 토큰 + 이미지 20장 × 64 (pooling) ≈ 1,280 토큰
+→ 프롬프트 ≈2,000, completion 256 → **시퀀스 ≈2,300**.
+
+| 생성 배치 (GPU 당) | seq 2,300 | seq 4,300 |
+|---|---|---|
+| 2행 | 0.63 GB | 1.18 GB |
+| 4행 | 1.26 GB | 2.36 GB |
+| 8행 | 2.53 GB | 4.72 GB |
+| 16행 | **5.05 GB** | **9.45 GB** |
+
+### 가중치 — zero3 여도 생성 중에는 통째로 올라온다
+
+| | |
+|---|---|
+| bf16 가중치 | 14.9 GB |
+| zero3 로 4 GPU 분할 | 3.7 GB |
+| **`ds3_gather_for_generation=True`(기본) 로 생성 중 모으면** | **14.9 GB (모든 GPU 에서)** |
+
+여기가 진짜 피크다. 학습 중에는 3.7 GB 인데 생성 순간 14.9 GB 로 뛴다. 끄면
+(`--ds3_gather_for_generation False`) 생성이 크게 느려진다.
+
+### 학습 가능 파라미터 (SFT 설정을 그대로 가져온다고 가정)
+
+LoRA r=32 (7개 proj × 36층) ≈ 113M + merger ≈ 55M = **약 168M**
+
+| | |
+|---|---|
+| grads (bf16) | 0.31 GB |
+| AdamW states (fp32 ×2 + master) | 1.88 GB |
+
+`freeze_llm True` 라 LLM 본체는 grad 가 없다. zero3 가 이것들도 분할한다.
+
+### logits — `--use_liger_loss True` 가 있는 이유
+
+손실이 completion 토큰마다 logp 를 필요로 하는데, 그냥 계산하면
+`rows × completion_len × 151936 × 4 bytes` 가 통째로 뜬다:
+
+| | 256 토큰 | 512 토큰 |
+|---|---|---|
+| 4행 | 0.58 GB | 1.16 GB |
+| 8행 | 1.16 GB | 2.32 GB |
+
+softmax backward 용 사본까지 2~3배로 늘어난다. Liger 는 청크로 계산해 이걸 통째로 만들지 않는다.
+**끄지 말 것.**
+
+### 안 드는 것
+
+- **old_per_token_logps 추가 forward 없음.** `num_iterations == 1` 이고
+  `steps_per_generation <= gradient_accumulation_steps` 면 `old == current` 라 건너뛴다
+  (`grpo_trainer.py:872`). vLLM 을 쓰면 importance sampling 때문에 항상 계산한다.
+- **참조 모델 사본 없음** — LoRA 면 `disable_adapter()` 로 베이스를 참조로 쓴다. 애초에
+  `beta = 0` 이면 KL 자체를 안 쓴다.
+
+### 합계 — 4×80GB 기준 대략
+
+| 항목 | 학습 중 | 생성 중 |
+|---|---|---|
+| 가중치 | 3.7 | **14.9** |
+| grads + optimizer (분할) | 0.5 | 0.5 |
+| KV 캐시 | — | 2.5 (8행 × 2.3k) |
+| 활성값 (grad checkpointing on) | 3~6 | — |
+| logits (Liger) | 0.2 | — |
+| **대략** | **8~11 GB** | **18 GB** |
+
+80GB 카드에는 여유가 많다. 늘릴 여지가 있는 순서는 `num_generations`(2 → 4~8, 신호 품질이
+직접 좋아진다) → `per_device_train_batch_size` → `max_completion_length` 다. 다만 **셋 다 생성
+배치를 키워 KV 를 선형으로 늘린다**는 점을 기억할 것.
+
+주의: 위 수치는 config 에서 계산한 것이고 실측이 아니다. 실제로는 조각화와 skia 렌더 프로세스가
+더 얹힌다. **실행 전에 `--limit` 없이 한 스텝만 돌려 `nvidia-smi` 로 확인할 것.**
+
+---
+
+## 4. 멀티턴 predictor 에 턴별 보상을 줄 수 있는가
+
+
 
 ### 지금 코드로는 안 된다
 
 두 군데가 막는다.
 
 1. **데이터셋이 첫 turn 만 쓴다.** `conversations[0]`, `[1]` 만 읽는다. 우리 predictor 데이터는
-   디자인당 turn 이 4~10 개인데 나머지가 통째로 버려진다.
+  디자인당 turn 이 4~10 개인데 나머지가 통째로 버려진다.
 2. **보상 단위가 "프롬프트 1개 : completion 1개"** 다. `rewards` 는 `(B*G,)`, 어드밴티지도
-   `(B*G,)`, 손실은 그 스칼라를 completion 토큰 전체에 뿌린다. "turn 3 은 잘했고 turn 5 는
+  `(B*G,)`, 손실은 그 스칼라를 completion 토큰 전체에 뿌린다. "turn 3 은 잘했고 turn 5 는
    못했다" 를 표현할 자리가 구조적으로 없다.
 
 TRL 0.25.0 에 `rollout_func` 훅이 있어서 생성 루프를 직접 짤 수는 있다(실험적 기능). 하지만 그것도
 **하나의 completion 에 하나의 스칼라 보상**이라는 계약은 바꾸지 않는다.
 
 ### 방법 세 가지
+
+
 
 #### A. turn 을 독립 샘플로 펼친다 — 사실상 턴별 보상 (권장)
 
@@ -155,25 +326,29 @@ design D, turn t  ->  prompt = <turn 0..t-1 전체> + <turn t 의 user>
 ```
 
 - 데이터 준비만 하면 되고 **GRPO 코드는 안 고쳐도 된다.** 다만 `GRPODataset` 이 첫 turn 만 읽으므로,
-  펼친 결과를 "user 1개 + gpt 1개" 짜리 대화로 저장하면 그대로 먹는다.
+펼친 결과를 "user 1개 + gpt 1개" 짜리 대화로 저장하면 그대로 먹는다.
 - 그룹 정규화가 **같은 (디자인, turn) 안에서** 일어난다. 같은 상황에서 나온 후보끼리 비교하는 것이라
-  비교가 공정하다.
+비교가 공정하다.
 - 한계: 이전 turn 은 **GT 로 고정**된다(teacher forcing). 실제 추론에서는 자기가 만든 캔버스 위에
-  쌓는데, 학습에서는 항상 정답 캔버스 위에서 배운다. 초반 turn 의 실수가 뒤 turn 에 미치는 영향을
-  배우지 못한다.
+쌓는데, 학습에서는 항상 정답 캔버스 위에서 배운다. 초반 turn 의 실수가 뒤 turn 에 미치는 영향을
+배우지 못한다.
 - 캔버스 이미지도 미리 렌더해 두어야 한다. 우리는 이미 있다 —
-  `DATA_GENERATION_PIPELINE/.../cumulative_renders/`.
+`DATA_GENERATION_PIPELINE/.../cumulative_renders/`.
+
+
 
 #### B. 디자인 전체를 한 번에 굴리고 최종 보상만 준다
 
 한 completion 이 디자인 전체(모든 turn 의 출력)가 되게 하고, 완성된 포스터 하나에 점수를 준다.
 
 - **턴별 보상이 아니다.** 잘된 turn 과 망친 turn 이 같은 어드밴티지를 받는다(손실이 토큰마다 같은
-  값을 쓰므로). 신용 배분이 뭉개진다.
+값을 쓰므로). 신용 배분이 뭉개진다.
 - completion 길이가 폭발한다. 요소 24개면 수천 토큰이고 `--max_completion_length` 를 그만큼 키워야
-  한다.
+한다.
 - 중간 캔버스를 렌더해서 다시 넣는 인터리브 구조를 GRPO 생성 루프에 넣어야 하므로 `rollout_func`
-  구현이 필요하다.
+구현이 필요하다.
+
+
 
 #### C. `rollout_func` 로 진짜 멀티턴 롤아웃을 짠다
 
@@ -182,10 +357,12 @@ TRL 의 실험적 훅으로 "생성 → 렌더 → 다음 turn 프롬프트 구�
 
 - **자기가 만든 캔버스 위에서 배우므로** A 의 한계가 사라진다. 학습과 추론의 분포가 일치한다.
 - 대신 turn 별 보상을 어드밴티지로 흘리려면 **손실 쪽을 고쳐야 한다.** 지금은
-  `advantages.unsqueeze(1)` 로 모든 토큰에 같은 값을 뿌리는데, turn 마다 다른 값을 주려면 completion
-  구간별 어드밴티지 텐서를 만들어 마스크로 곱해야 한다. TRL 이 지원하지 않는 부분이다.
+`advantages.unsqueeze(1)` 로 모든 토큰에 같은 값을 뿌리는데, turn 마다 다른 값을 주려면 completion
+구간별 어드밴티지 텐서를 만들어 마스크로 곱해야 한다. TRL 이 지원하지 않는 부분이다.
 - 롤아웃마다 skia 렌더가 turn 수 × `num_generations` 번 돈다. 학습 루프 안에서 CPU 렌더가 도는 것이라
-  처리량을 먼저 재봐야 한다.
+처리량을 먼저 재봐야 한다.
+
+
 
 ### 권고
 
@@ -195,19 +372,23 @@ TRL 의 실험적 훅으로 "생성 → 렌더 → 다음 turn 프롬프트 구�
 
 ---
 
-## 3. 레이아웃 보상은 무엇으로 줄 것인가
+
+
+## 5. 레이아웃 보상은 무엇으로 줄 것인가
 
 `accuracy_reward` 의 문자열 일치는 좌표에는 무의미하다. `train/reward_funcs.py` 에 `_reward` 로
 끝나는 함수를 추가하면 자동으로 수집된다. 우리 도메인에서 바로 쓸 수 있는 재료:
 
-| 보상 | 근거 | 이미 있는 것 |
-|---|---|---|
-| 박스 IoU | 예측 박스 vs GT 박스 | `*_curated_final.json` |
-| 줄 수 일치 | GT 폭에서 렌더한 줄 수와 같은가 | `auto_line.wrap_to_box` |
-| font_size 비율 | GT 대비 ±10% 이내인가 | GT 속성 |
-| 캔버스 이탈 | 요소가 밖으로 나갔는가 | 계산만 하면 됨 |
-| 겹침 | 텍스트끼리 잉크가 겹치는가 | `classify_overlaps` 계열 |
-| 형식 유효성 | 파싱되는가, 그룹의 요소를 다 냈는가 | `parsing.sanitize_prediction` 의 `coverage` |
+
+| 보상           | 근거                   | 이미 있는 것                                    |
+| ------------ | -------------------- | ------------------------------------------ |
+| 박스 IoU       | 예측 박스 vs GT 박스       | `*_curated_final.json`                     |
+| 줄 수 일치       | GT 폭에서 렌더한 줄 수와 같은가  | `auto_line.wrap_to_box`                    |
+| font_size 비율 | GT 대비 ±10% 이내인가      | GT 속성                                      |
+| 캔버스 이탈       | 요소가 밖으로 나갔는가         | 계산만 하면 됨                                   |
+| 겹침           | 텍스트끼리 잉크가 겹치는가       | `classify_overlaps` 계열                     |
+| 형식 유효성       | 파싱되는가, 그룹의 요소를 다 냈는가 | `parsing.sanitize_prediction` 의 `coverage` |
+
 
 주의할 점 두 가지.
 
@@ -220,14 +401,23 @@ TRL 의 실험적 훅으로 "생성 → 렌더 → 다음 turn 프롬프트 구�
 
 ---
 
-## 4. 실행 전 점검표
+
+
+## 6. 실행 전 점검표
 
 - [ ] `--max_prompt_length` 를 실제 프롬프트 길이로 잰 뒤 설정한다 (기본 512 는 확실히 부족하고,
-      잘리는 쪽이 프롬프트 **뒤**라 target group 이 날아간다)
+  ```
+  잘리는 쪽이 프롬프트 **뒤**라 target group 이 날아간다)
+  ```
 - [ ] `image_min/max_pixels` 를 `28*28` → `32*32` 로 (Qwen3-VL)
 - [ ] SFT 와 같은 `--visual_pooling 64` 를 쓸 것인지 결정하고, 쓴다면 GRPO 경로에도 붙는지 확인
-      (SFT 데이터셋에만 `collapse_image_token_runs` 가 있다)
+  ```
+  (SFT 데이터셋에만 `collapse_image_token_runs` 가 있다)
+  ```
 - [ ] `--num_generations` 를 2 보다 크게 (4~8)
 - [ ] 형식 보상을 최소 하나 포함
 - [ ] `reward_funcs.py` 는 이름이 `_reward` 로 끝나는 함수를 **전부** 자동 수집한다 — 실험용 함수를
-      두면 그것도 학습에 들어간다
+  ```
+  두면 그것도 학습에 들어간다
+  ```
+
