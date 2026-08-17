@@ -187,26 +187,38 @@ generation_batch_size == per_device_train_batch_size × num_processes × steps_p
 **한 줄 요약: `generate()` 를 몇 번에 나눠 부를지다.** optimizer step 하나가 소비할 행 수는 이미
 `BPD × n_gpu × GA` 로 정해져 있고, 그 행들을 *한 번에* 만들지 *여러 번에 나눠* 만들지를 정하는 값이다.
 
-`BPD=2, n_gpu=4, GA=8` (optimizer step 당 64행) 로 그려보면:
+`BPD=2, n_gpu=4, GA=8` 로 그려본다. 헷갈리기 쉬우니 **아래 그림의 숫자는 전부 전역(4 GPU 합계)**
+이고, GPU 당 값은 그 옆에 따로 적는다.
 
 ```
 기본값 steps_per_generation = GA = 8   ← 스크립트가 쓰는 것
 
-micro-step   0    1    2    3    4    5    6    7  → optimizer.step()
-generate()  [=========== 64행 한 번에 ===========]
-                    ↓ 버퍼에서 꺼내 쓰기 ↓
-소비(전역)   8    8    8    8    8    8    8    8
-generate 시 GPU 당 16행  (2 × 8)  ← 메모리 피크
+micro-step    0    1    2    3    4    5    6    7  → optimizer.step()
+generate()  [ ============ 64행 한 번에 ============ ]      GPU 당 16행  ← 메모리 피크
+                     ↓ 버퍼에서 2행씩 꺼내 쓴다 ↓
+학습 forward  8    8    8    8    8    8    8    8          GPU 당  2행
+              └──────────── 합계 64행 ────────────┘
 ```
 
 ```
 steps_per_generation = 2 로 낮추면
 
-micro-step   0    1    2    3    4    5    6    7  → optimizer.step()
-generate()  [16행]    [16행]    [16행]    [16행]
-소비(전역)   8    8    8    8    8    8    8    8
-generate 시 GPU 당 4행  (2 × 2)   ← 피크가 1/4
+micro-step    0    1    2    3    4    5    6    7  → optimizer.step()
+generate()  [ 16행 ]  [ 16행 ]  [ 16행 ]  [ 16행 ]          GPU 당  4행  ← 피크가 1/4
+학습 forward  8    8    8    8    8    8    8    8          GPU 당  2행
+              └──────────── 합계 64행 ────────────┘
 ```
+
+단위를 한 표로 못박으면:
+
+| | 전역 | GPU 당 |
+|---|---|---|
+| micro-step 1회 (학습 forward) | `BPD × n_gpu` = 8행 | `BPD` = 2행 |
+| optimizer step 1회 (= micro-step × GA) | `BPD × n_gpu × GA` = **64행** | 16행 |
+| `generate()` 1회 (기본 설정) | `generation_batch_size` = **64행** | `BPD × steps_per_generation` = 16행 |
+
+**생성은 micro-step 마다가 아니라 optimizer step 한 번치를 통째로 미리 만든다.** 그래서 학습
+forward 는 GPU 당 2행인데 생성은 GPU 당 16행이고, 메모리 피크가 생성 쪽에 생긴다.
 
 **두 경우 모두 optimizer step 당 64행으로 똑같다.** 총량도 학습 결과도 같고, `generate()` 호출을
 잘게 쪼갰을 뿐이다. 그래서 이 값은 사실상 **생성 단계의 메모리 피크 조절기**다 — §3 의 KV 캐시가
