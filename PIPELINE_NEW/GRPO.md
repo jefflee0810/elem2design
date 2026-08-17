@@ -137,6 +137,40 @@ per_token_loss = -min(coef_1 * A, clip(coef_1) * A)
 SFT 는 단순하다 — GPU 하나가 `per_device_train_batch_size` 개를 forward 한다. GRPO 는 **단계마다
 배치 크기가 다르다.** 그리고 "그룹"은 GPU 입장에서 특별한 단위가 **아니다**.
 
+### 먼저: `generate()` 와 학습 forward 는 다른 것이다
+
+GRPO 한 스텝에는 모델을 통과시키는 일이 **두 번** 나온다. 이름이 둘 다 "forward" 라 헷갈리는데
+목적도 비용도 전혀 다르다.
+
+**SFT 에는 학습 forward 밖에 없다.** 정답이 데이터에 들어있으니 바로 그걸로 loss 를 만든다.
+GRPO 는 정답이 없어서 **모델이 답을 먼저 만들어야** 하고, 그게 `generate()` 다.
+
+|  | `generate()` (롤아웃) | 학습 forward |
+|---|---|---|
+| 하는 일 | 답을 **만든다** (샘플링) | 만들어진 답의 **logp 를 구한다** |
+| 입력 | 프롬프트만 | 프롬프트 + completion (이미 다 안다) |
+| 출력 | 새 토큰들 | 토큰별 log 확률 |
+| gradient | **없음** (`torch.no_grad()`) | **있음** → backward |
+| 모델 통과 횟수 | completion 길이만큼 **순차** (256토큰이면 256번) | **딱 1번** (전 토큰 병렬) |
+| KV 캐시 | **필요** — 그래서 메모리를 먹는다 | `use_cache=False` (`grpo_trainer.py:703`) |
+| 최적화 | — | `logits_to_keep` 으로 completion 구간 logits 만 계산 |
+
+핵심은 **autoregressive 냐 아니냐**다. `generate()` 는 다음 토큰을 알 수 없으니 한 개씩 뽑아가며
+256번 순차로 돈다(그래서 느리고, 그동안 KV 캐시를 들고 있어야 한다). 학습 forward 는 completion 이
+**이미 확정**되어 있으므로 전체 시퀀스를 한 번에 넣고 각 위치의 logp 를 병렬로 뽑는다 — SFT 의
+teacher forcing 과 똑같다.
+
+그래서 한 optimizer step 은 이렇게 흐른다:
+
+```
+1. generate()      프롬프트 → 후보 completion G 개씩          (no_grad, 순차 256스텝, KV 캐시)
+2. 보상 계산        completion 문자열 → 점수 → 어드밴티지        (CPU, reward 함수)
+3. 학습 forward     프롬프트+completion → logp → loss → backward (grad, 1회, GA 번 반복)
+```
+
+1번은 optimizer step 당 한 번, 3번은 GA 번이다. 앞 절의 "GPU 당 16행 vs 2행" 차이가 여기서 나온다 —
+1번은 8번의 micro-step 이 쓸 데이터를 통째로 만들고, 3번은 그걸 2행씩 나눠 먹는다.
+
 ### 변수들의 의미
 
 먼저 **GRPO 에서 "행(row)" 은 (프롬프트, 생성) 쌍**이라는 점을 잡고 가야 한다. SFT 에서 배치 크기가
