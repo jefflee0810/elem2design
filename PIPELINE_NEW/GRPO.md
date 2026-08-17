@@ -644,21 +644,103 @@ TRL 의 실험적 훅으로 "생성 → 렌더 → 다음 turn 프롬프트 구�
 
 
 
-## 6. 실행 전 점검표
+## 6. 우리 predictor 용 스크립트
 
-- [ ] `--max_prompt_length` 를 실제 프롬프트 길이로 잰 뒤 설정한다 (기본 512 는 확실히 부족하고,
-  ```
-  잘리는 쪽이 프롬프트 **뒤**라 target group 이 날아간다)
-  ```
-- [ ] `image_min/max_pixels` 를 `28*28` → `32*32` 로 (Qwen3-VL)
-- [ ] SFT 와 같은 `--visual_pooling 64` 를 쓸 것인지 결정하고, 쓴다면 GRPO 경로에도 붙는지 확인
-  ```
-  (SFT 데이터셋에만 `collapse_image_token_runs` 가 있다)
-  ```
-- [ ] `--num_generations` 를 2 보다 크게 (4~8)
-- [ ] 형식 보상을 최소 하나 포함
-- [ ] `reward_funcs.py` 는 이름이 `_reward` 로 끝나는 함수를 **전부** 자동 수집한다 — 실험용 함수를
-  ```
-  두면 그것도 학습에 들어간다
-  ```
+`Qwen-VL-Series-Finetune/scripts/finetune_grpo_predictor.sh` 로 만들어 두었다.
 
+### 무엇을 SFT 에서 가져오고 무엇을 안 가져오나
+
+**가져와야 하는 것 = 체크포인트가 "읽는 법을 배운" 것들.** 하나라도 다르면 SFT 로 만든 모델에게
+학습한 적 없는 입력을 주는 셈이 된다.
+
+| | 값 | 출처 |
+|---|---|---|
+| `visual_pooling` | 64 | `finetune_lora.sh` |
+| `image_min/max_pixels` | `16*32*32` / `768*32*32` | 〃 |
+| LoRA r/alpha/dropout | 32 / 64 / 0.05 | 〃 |
+| `lora_namespan_exclude` | `['lm_head','embed_tokens']` | 〃 |
+| freeze vision/llm/merger | True / True / False | 〃 |
+| 데이터·프롬프트 포맷 | `predictor_train_IG_order_pixel_sorted_h.json` | 〃 |
+
+**안 가져와도 되는 것 = 순수한 최적화 선택.** 두 학습의 목적함수가 다르다.
+
+- SFT 의 전역 배치 64 는 **샘플** 64개지만, GRPO 의 64 는 **행**(프롬프트×G) 64개다. 같은 숫자가
+  다른 뜻이라 그대로 옮기는 것 자체가 의미가 없다.
+- 정책 경사의 유효 단위는 `전역 배치 / G` (스텝당 디자인 수)이고, 이 트레이드오프는 SFT 에 없다.
+- lr 은 5e-6 — SFT 의 1e-4 를 그대로 쓰면 수렴한 정책이 무너진다.
+- `BPD` 는 1 로 낮췄다(SFT 는 2). 생성이 `BPD × GA` 행을 한 번에 돌리므로 GRPO 에서는 `BPD` 가
+  메모리에 훨씬 세게 작용한다.
+
+설정: `GLOBAL_BATCH=32, BPD=1, NUM_DEVICES=4, G=4` → `GA=8`, 생성 배치 GPU 당 8행,
+optimizer step 당 고유 디자인 8개.
+
+### 이 저장소에 없어서 새로 넣은 것
+
+GRPO 경로는 SFT 경로와 따로 자라서 두 가지가 빠져 있었다. 둘 다 조용히 틀리는 종류라 고쳤다.
+
+**1. `visual_pooling` 미지원** (`params.py`, `train_grpo.py`, `trainer/grpo_trainer.py`)
+
+`GRPOArguments` 에 필드 자체가 없었고 모델 로더에도 안 넘어갔다. 그대로 돌리면 pooling 없이 학습돼
+체크포인트가 배운 것과 다른 수의 시각 토큰을 보게 된다. 추가한 것:
+
+- `GRPOArguments.visual_pooling` 필드
+- `train_grpo.py` 가 `load_qwen_vl_generation_model(..., visual_pooling=...)` 로 전달
+- `QwenGRPOTrainer._process_with_visual_pooling` — SFT 는 데이터셋에서 `collapse_image_token_runs`
+  를 부르는데 GRPO 는 트레이너에서 토크나이즈하므로 거기서 해야 한다. `collapse_image_token_runs`
+  가 패딩 없는 시퀀스 1개만 받으므로 프롬프트를 한 줄씩 처리한 뒤 left-pad 로 다시 묶는다.
+  `pixel_values`/`image_grid_thw` 는 **풀링 전 실제 값**을 유지한다(풀링은 vision tower 뒤 모델 안에서).
+
+**2. 이미지/슬롯 개수 불일치** (`dataset/grpo_dataset.py`)
+
+`sources["image"]` 는 **모든 turn** 의 이미지인데 GRPO 는 `conversations[0]` 만으로 프롬프트를
+만든다. 그래서 실측 **60개 중 59개**에서 이미지가 슬롯보다 많았다 (예: 이미지 37장 vs 슬롯 20개).
+프로세서는 이걸 그냥 받아서 37장분 패치를 만들고, 나중에 forward 가
+`Image features and image tokens do not match` 로 죽는다. 프롬프트의 `<|vision_start|>` 개수만큼만
+남기도록 잘랐다.
+
+### 검증한 것
+
+```
+프롬프트 길이 (실측 60개, pooling 64)   min 821  median 1182  p95 1557  max 1817 토큰
+  → --max_prompt_length 3072            (기본 512 면 거의 전부 잘린다)
+이미지/슬롯 일치                         59/60 불일치 → 0/60
+풀링된 프롬프트로 forward                OK  (595토큰 이미지 → 64, 16토큰 이미지는 그대로 통과)
+전체 생성 경로 (2 디자인 × G=4 = 8행)    forward OK, generate OK
+```
+
+마지막 검증은 데이터셋 → 프롬프트+이미지 → 프로세서(+collapse) → 모델까지 GRPO 생성이 실제로 밟는
+경로 그대로다.
+
+### 아직 남은 것
+
+**보상 함수가 placeholder 다.** `train/reward_funcs.py` 의 `accuracy_reward`(GT 문자열 정확 일치)와
+`format_reward`(`<think>` 태그 정규식)는 레이아웃에 아무 의미가 없다. 지금 돌리면 GT 문자열을
+그대로 베끼는 방향과 우리가 쓰지도 않는 태그 포맷으로 모델을 민다. §5 를 보고 교체할 것.
+`load_reward_funcs` 가 그 모듈의 `*_reward` 를 **전부** 자동 수집하므로 **지우는 것도 추가만큼
+중요하다**.
+
+**`--model_id` 는 merge 된 모델이어야 한다.** `train_grpo.py` 는 `--model_id` 위에 새 LoRA 를 얹을
+뿐 기존 어댑터를 이어받는 경로가 없다. SFT 어댑터를 먼저 가중치에 구워 넣어야 한다
+(스크립트 상단 주석에 명령이 있다).
+
+---
+
+## 7. 실행 전 점검표
+
+`finetune_grpo_predictor.sh` 가 이미 반영한 것:
+
+- [x] `--max_prompt_length 3072` — 실측 821~1817 토큰 (§6). 기본 512 는 거의 전부 자르고, 잘리는
+      쪽이 프롬프트 **뒤**라 target group 과 assistant 헤더가 날아간다
+- [x] `image_min/max_pixels` 를 `32*32` 기준으로 (`28*28` 은 Qwen2.5-VL)
+- [x] `--visual_pooling 64` — GRPO 경로에 없어서 구현해 넣었다
+- [x] `--num_generations 4` — 기본 2 는 그룹의 최소값
+- [x] 이미지/슬롯 개수 일치 (`grpo_dataset.py` 수정)
+
+돌리기 전에 **직접 해야 하는 것**:
+
+- [ ] `--model_id` 를 merge 된 SFT 모델로 (LoRA 체크포인트를 그대로 주면 SFT 결과가 사라진다)
+- [ ] `reward_funcs.py` 교체 — 지금 것은 레이아웃에 무의미하다
+- [ ] 형식 보상을 최소 하나 포함 (파싱 실패에 0점). 없으면 보상을 피해 형식을 망가뜨리는 쪽으로 간다
+- [ ] `reward_funcs.py` 의 `*_reward` 는 **전부** 자동 수집된다 — 실험용 함수를 남겨두면 그것도
+      학습에 들어간다. 지우는 것도 추가만큼 중요하다
+- [ ] 한 스텝 돌려 `nvidia-smi` 로 실제 메모리 확인 (§3 수치는 config 계산값이다)
