@@ -158,8 +158,9 @@ SFT 는 단순하다 — GPU 하나가 `per_device_train_batch_size` 개를 forw
 
 ### 세 값이 서로를 정하는 방식
 
-`generation_batch_size` 와 `steps_per_generation` 은 **같은 하나를 다르게 표현한 것**이라 둘 중
-하나만 준다. 셋 중 어느 분기로 가든 결론은 하나다 (`grpo_config.py:678-696`):
+**우리 스크립트는 둘 다 주지 않으므로 첫 줄(기본 분기)만 해당된다.** `generation_batch_size` 와
+`steps_per_generation` 은 같은 하나를 다르게 표현한 것이라 주더라도 둘 중 하나만 준다. 어느 분기로
+가든 결론은 하나다 (`grpo_config.py:678-696`):
 
 ```python
 generation_batch_size == per_device_train_batch_size × num_processes × steps_per_generation
@@ -176,47 +177,66 @@ generation_batch_size == per_device_train_batch_size × num_processes × steps_p
 `generation_batch_size = BPD × num_processes × GA` 는 정확히 **한 optimizer step 이 소비하는 전역
 행 수**와 같다. 즉 **optimizer step 마다 정확히 한 번 생성한다.**
 
-### `steps_per_generation` 과 `gradient_accumulation_steps` 가 다른 경우
+### `steps_per_generation` — 안 건드려도 된다
 
-둘은 **다른 것을 센다.** GA 는 "언제 `optimizer.step()` 을 부르나", `steps_per_generation` 은
-"언제 `generate()` 를 다시 부르나"다. 기본값이 같을 뿐 독립적인 축이다.
+먼저: **`finetune_grpo.sh` 는 이 값을 주지 않는다.** `--steps_per_generation` 도
+`--generation_batch_size` 도 스크립트·`params.py`·`train_grpo.py` 어디에도 없다. 즉 항상 기본 분기로
+가서 `steps_per_generation = gradient_accumulation_steps` 가 되고, **`BPD` 와 `GA` 만 정하면 나머지는
+자동으로 정해진다.** 아래는 "왜 이런 값이 존재하는가"이지 설정해야 할 항목이 아니다.
 
-```python
-generate_every = steps_per_generation × num_iterations       # grpo_trainer.py:1064
-if self._step % generate_every == 0:
-    generation_batch = self._generate_and_score_completions(...)   # 생성 + 어드밴티지까지
-    generation_batch = shuffle_sequence_dict(generation_batch)     # 그룹 인접성을 깬다
-    self._buffered_inputs = split_tensor_dict(generation_batch, steps_per_generation)
-inputs = self._buffered_inputs[self._step % steps_per_generation]
+**한 줄 요약: `generate()` 를 몇 번에 나눠 부를지다.** optimizer step 하나가 소비할 행 수는 이미
+`BPD × n_gpu × GA` 로 정해져 있고, 그 행들을 *한 번에* 만들지 *여러 번에 나눠* 만들지를 정하는 값이다.
+
+`BPD=2, n_gpu=4, GA=8` (optimizer step 당 64행) 로 그려보면:
+
+```
+기본값 steps_per_generation = GA = 8   ← 스크립트가 쓰는 것
+
+micro-step   0    1    2    3    4    5    6    7  → optimizer.step()
+generate()  [=========== 64행 한 번에 ===========]
+                    ↓ 버퍼에서 꺼내 쓰기 ↓
+소비(전역)   8    8    8    8    8    8    8    8
+generate 시 GPU 당 16행  (2 × 8)  ← 메모리 피크
 ```
 
-**세 가지 경우가 있다.**
+```
+steps_per_generation = 2 로 낮추면
 
-| | 무슨 일이 일어나나 | 정책 | 쓰는 이유 |
-|---|---|---|---|
-| `steps_per_generation = GA` (기본) | optimizer step 마다 정확히 1번 생성 | on-policy | 기본값 |
-| `steps_per_generation < GA` (GA 를 나눠야) | optimizer step 하나 안에서 **여러 번** 생성 | **on-policy** | **생성 배치를 줄여 메모리 피크를 낮춘다** |
-| `steps_per_generation > GA` | 생성 1번이 **여러 optimizer step** 에 걸침 | off-policy | 생성이 비싸니 재사용해 처리량을 올린다 |
+micro-step   0    1    2    3    4    5    6    7  → optimizer.step()
+generate()  [16행]    [16행]    [16행]    [16행]
+소비(전역)   8    8    8    8    8    8    8    8
+generate 시 GPU 당 4행  (2 × 2)   ← 피크가 1/4
+```
 
-`steps_per_generation < GA` 여도 **on-policy 가 유지된다**는 게 핵심이다. optimizer step 이 끝나기
-전까지는 가중치가 안 바뀌므로, 같은 optimizer step 안에서 두 번 생성하든 한 번 생성하든 정책은
-동일하다. 그래서 이건 **순수한 메모리/속도 트레이드오프**다 — 생성 배치가 작아져 KV 피크가 줄고,
-대신 `generate()` 호출이 늘어 느려진다.
+**두 경우 모두 optimizer step 당 64행으로 똑같다.** 총량도 학습 결과도 같고, `generate()` 호출을
+잘게 쪼갰을 뿐이다. 그래서 이 값은 사실상 **생성 단계의 메모리 피크 조절기**다 — §3 의 KV 캐시가
+곧바로 그만큼 줄어든다. 대신 호출 횟수가 늘어 조금 느려진다.
 
-반대로 `steps_per_generation > GA` 나 `num_iterations > 1`(μ) 이면 이미 갱신된 정책으로 옛 데이터를
-학습하게 되므로 importance sampling 보정이 필요하다. TRL 이 그 조건을 정확히 이렇게 잡는다:
+중요한 건 이렇게 쪼개도 **on-policy 가 유지된다**는 점이다. `optimizer.step()` 전까지는 가중치가
+안 바뀌므로, 같은 optimizer step 안에서 네 번 생성하든 한 번 생성하든 정책이 동일하다.
+
+반대 방향(`> GA`)이나 `num_iterations > 1` 은 이야기가 다르다. 생성 1회가 여러 optimizer step 에
+걸치면 뒤쪽 step 은 **이미 갱신된 정책으로 옛 데이터**를 학습하게 되어 off-policy 가 되고,
+importance sampling 보정이 필요해진다. TRL 이 그 조건을 이렇게 잡는다:
 
 ```python
-# grpo_trainer.py:442 — "aligned" 면 old == current 라 계산을 건너뛴다
+# grpo_trainer.py:442 — 정렬되어 있으면 old == current 라 계산을 건너뛴다
 if gradient_accumulation_steps % (steps_per_generation * num_iterations) != 0:
-    old_per_token_logps = <추가 forward 1회>
+    old_per_token_logps = <추가 forward 1회>       # 메모리·시간 추가
 else:
     old_per_token_logps = None
 ```
 
-**`<=` 가 아니라 나눠떨어짐**이 조건이다. `GA=8` 기준으로 `steps_per_generation` 이 1·2·4·8 이면
-정렬되고(추가 forward 없음), 3·5·16 이면 어긋나 forward 가 한 번 더 붙는다. 메모리를 아끼려고
-줄일 때는 **GA 의 약수**로 잡아야 공짜다.
+조건이 `<=` 가 아니라 **나눠떨어짐**이다. `GA=8` 이면 `steps_per_generation` 이 1·2·4·8 일 때
+공짜고, 3·5·16 이면 forward 가 한 번 더 붙는다. **메모리를 아끼려고 줄일 때는 GA 의 약수로 잡을 것.**
+
+정리하면 세 경우:
+
+| | 생성 횟수 | 정책 | 언제 쓰나 |
+|---|---|---|---|
+| `= GA` (기본, 스크립트) | optimizer step 당 1번 | on-policy | 그냥 두면 이것 |
+| `< GA` (GA 의 약수) | optimizer step 당 여러 번 | on-policy | **생성에서 OOM 날 때** |
+| `> GA` | 여러 optimizer step 이 공유 | off-policy | 생성이 비싸 재사용하고 싶을 때 |
 
 한 가지 더: 생성 직후 `shuffle_sequence_dict` 이 배치를 섞는다. 어드밴티지는 **섞기 전에 이미
 계산**되므로(`_generate_and_score_completions` 안에서), 그룹 멤버가 micro-batch 나 GPU 로 흩어져도
