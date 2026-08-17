@@ -47,6 +47,20 @@ import sys
 OBJ = re.compile(r"\{[^{}]*\}")
 
 
+def set_field(obj_text: str, field: str, value):
+    """Replace one field's value inside the object's own text, leaving every byte else alone.
+
+    Re-dumping the parsed dict would work for the curated files but not for the predictor ones:
+    those pack elements as {"index":0,"left":40,...} with no spaces, and json.dumps would respace
+    every element it touched. Editing in place keeps whatever style the file already uses.
+    """
+    if isinstance(value, float) and value == int(value):
+        value = int(value)
+    out, n = re.subn(rf'("{field}"\s*:\s*)(-?\d+(?:\.\d+)?)',
+                     lambda m: m.group(1) + repr(value), obj_text, count=1)
+    return out if n else obj_text
+
+
 def _ink():
     """Imported lazily so --help works without skia and the renderer flags."""
     import skia
@@ -189,15 +203,17 @@ def main():
             if want > old:
                 was_short += 1
             if want > old or (a.shrink and want < old):
+                out = raw
                 if angle != 0:                       # keep the drawn result where it was
-                    el["left"], el["top"] = rotate_fix(el, want, angle)
-                el["height"] = want
+                    left, top = rotate_fix(el, want, angle)
+                    out = set_field(set_field(out, "left", left), "top", top)
+                out = set_field(out, "height", want)
                 if want > old:
                     n_grew += 1
                     grew_by.append(want - old)
                 else:
                     n_shrank += 1
-                return json.dumps(el)
+                return out
             return raw
 
         for t in entry["conversations"]:
