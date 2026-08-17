@@ -107,10 +107,25 @@ OPENCOLE_WRAP_TEXT=1 OPENCOLE_EXTRA_FONTS=1 \
 
 ## 결과
 
-| split | 텍스트 요소 | 부족했던 것 | 키운 것 | 중앙값 | p95 | 최대 |
+| 파일 | 텍스트 요소 | 부족했던 것 | 키운 것 | 중앙값 | p95 | 최대 |
 |---|---|---|---|---|---|---|
-| test | 9,364 | 8,419 (89.9%) | 8,419 | +8px | +33px | +567px |
-| train | 아래 표 참고 | | | | | |
+| `test_curated_final.json` | 9,364 | 8,419 (89.9%) | 8,419 | +8px | +33px | +567px |
+| `train_curated_final.json` | 72,371 | 65,897 (91.1%) | 65,897 | +7px | +31px | +469px |
+| `predictor_train_IG_order_pixel_sorted.json` | 72,371 | 65,897 (91.1%) | 65,897 | +7px | +31px | +469px |
+
+출력은 원본 옆에 `_h` 를 붙여 쓴다. 회전 요소는 세 파일 모두 5,123개(train)/728개(test)를 건너뛴다.
+
+### curated 와 predictor 를 따로 고쳐도 되나 — 된다
+
+predictor 학습 데이터는 curated 에서 파생된 것이라 "curated 를 고치고 다시 뽑아야 하나" 싶지만,
+**두 파일의 박스는 애초에 같다**: `left/top/width/height` 가 182,263개 요소 전부 일치했다.
+따로 고친 결과도 182,262/182,263 이 일치한다.
+
+유일한 차이 1건은 이 도구 때문이 아니라 **두 원본의 `font_size` 가 다르기 때문**이다
+(`5928030c95a7a863ddcd8fb0` el 7: curated `11.5` vs predictor `13` — curated 전체에서 비정수
+font_size 는 이것 하나뿐이다). 폰트가 크면 같은 폭에서 줄이 더 늘어나 박스가 더 높아야 한다
+(42 vs 77). 각 파일이 **자기 font_size 기준으로** 맞게 계산된 것이므로, 이 쪽이 curated 의 height 를
+그대로 복사하는 것보다 옳다.
 
 검증 (60개 디자인):
 
