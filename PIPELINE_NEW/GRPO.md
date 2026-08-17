@@ -566,8 +566,8 @@ design D, turn t  ->  prompt = <turn 0..t-1 전체> + <turn t 의 user>
                       reward = 그 group 의 배치 품질
 ```
 
-- 데이터 준비만 하면 되고 **GRPO 코드는 안 고쳐도 된다.** 다만 `GRPODataset` 이 첫 turn 만 읽으므로,
-펼친 결과를 "user 1개 + gpt 1개" 짜리 대화로 저장하면 그대로 먹는다.
+- **구현 완료** — `--grpo_expand_turns True` (§6). 새 json 을 만드는 대신 `GRPODataset` 이 로드
+시점에 펼친다. 원본 파일을 그대로 쓰므로 SFT 와 데이터가 갈라지지 않는다.
 - 그룹 정규화가 **같은 (디자인, turn) 안에서** 일어난다. 같은 상황에서 나온 후보끼리 비교하는 것이라
 비교가 공정하다.
 - 한계: 이전 turn 은 **GT 로 고정**된다(teacher forcing). 실제 추론에서는 자기가 만든 캔버스 위에
@@ -676,7 +676,26 @@ optimizer step 당 고유 디자인 8개.
 
 ### 이 저장소에 없어서 새로 넣은 것
 
-GRPO 경로는 SFT 경로와 따로 자라서 두 가지가 빠져 있었다. 둘 다 조용히 틀리는 종류라 고쳤다.
+GRPO 경로는 SFT 경로와 따로 자라서 몇 가지가 빠져 있었다. 전부 조용히 틀리는 종류라 고쳤다.
+
+**0. turn 별 샘플 (`--grpo_expand_turns`, `dataset/grpo_dataset.py`, `params.py`)**
+
+`GRPODataset` 이 `conversations[0:2]` 만 읽어서 **turn 0 만 학습**했다. 디자인당 turn 이 4~10개인데
+나머지가 통째로 버려진다 (18,157 샘플 vs 실제 80,604 turn).
+
+§4 의 방법 A 를 데이터셋 레벨에서 구현했다. 새 json 을 만들지 않고 **로드 시점에 펼친다** —
+원본 파일을 그대로 쓰므로 SFT 와 데이터가 갈라지지 않는다.
+
+- `self.index` 에 `(example_idx, turn_idx, 누적 이미지 수)` 를 쌓는다
+- `__getitem__` 은 turn 0..t-1 을 **user/assistant 교대 구조 그대로** 붙이고 turn t 의 user 로 끝낸다.
+  한 user 블록에 뭉뚱그리면 추론 때 모습과 달라진다.
+- 이미지는 turn 순서대로 소비되므로 앞에서부터 누적 개수만큼 자르고, 프롬프트의
+  `<|vision_start|>` 개수와 **assert** 로 대조한다
+
+플래그를 끄면 (기본) 예전처럼 turn 0 하나만 쓴다.
+
+검증: 18,157 디자인 → **80,604 샘플**(gpt turn 총합과 일치), 디자인 0 의 5개 샘플에서 user/assistant
+블록 수가 1..5 로 늘고, 각 샘플의 정답이 그 turn 의 GT 이며 직전 turn 의 답이 프롬프트에 들어있다.
 
 **1. `visual_pooling` 미지원** (`params.py`, `train_grpo.py`, `trainer/grpo_trainer.py`)
 
@@ -701,12 +720,22 @@ GRPO 경로는 SFT 경로와 따로 자라서 두 가지가 빠져 있었다. �
 ### 검증한 것
 
 ```
-프롬프트 길이 (실측 60개, pooling 64)   min 821  median 1182  p95 1557  max 1817 토큰
-  → --max_prompt_length 3072            (기본 512 면 거의 전부 잘린다)
-이미지/슬롯 일치                         59/60 불일치 → 0/60
-풀링된 프롬프트로 forward                OK  (595토큰 이미지 → 64, 16토큰 이미지는 그대로 통과)
-전체 생성 경로 (2 디자인 × G=4 = 8행)    forward OK, generate OK
+turn 확장                    18,157 디자인 → 80,604 샘플 (gpt turn 총합과 일치)
+이미지/슬롯 일치              59/60 불일치 → 0/60 (확장 후에도 전 구간 assert 통과)
+풀링된 프롬프트로 forward     OK (595토큰 이미지 → 64, 16토큰 이미지는 pass-through)
+전체 생성 경로               forward OK, generate OK
+  turn 0 (20 이미지, 1590토큰) / 마지막 turn (37 이미지, 3544토큰) 둘 다
 ```
+
+확장된 샘플의 길이(실측 300개, pooling 64) — 뒤쪽 turn 이 히스토리를 다 지고 가므로 turn 0 만으로는
+상한이 안 나온다:
+
+| | min | median | p95 | max |
+|---|---|---|---|---|
+| 프롬프트 토큰 | 751 | 1,925 | 4,150 | **5,189** (turn 6) |
+| completion 토큰 | 28 | 84 | 322 | **1,011** |
+
+→ `--max_prompt_length 8192`, `--max_completion_length 1280`. 기본값 512/256 이면 거의 전부 잘린다.
 
 마지막 검증은 데이터셋 → 프롬프트+이미지 → 프로세서(+collapse) → 모델까지 GRPO 생성이 실제로 밟는
 경로 그대로다.
