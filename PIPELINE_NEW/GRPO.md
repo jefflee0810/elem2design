@@ -137,30 +137,130 @@ per_token_loss = -min(coef_1 * A, clip(coef_1) * A)
 SFT 는 단순하다 — GPU 하나가 `per_device_train_batch_size` 개를 forward 한다. GRPO 는 **단계마다
 배치 크기가 다르다.** 그리고 "그룹"은 GPU 입장에서 특별한 단위가 **아니다**.
 
-### 배치가 만들어지는 방식
+### 변수들의 의미
+
+먼저 **GRPO 에서 "행(row)" 은 (프롬프트, 생성) 쌍**이라는 점을 잡고 가야 한다. SFT 에서 배치 크기가
+"샘플 몇 개"였다면, GRPO 에서는 "**고유 프롬프트 × G**" 다. 이걸 헷갈리면 아래 식이 전부 이상해진다.
+
+| 변수 | 의미 | 세는 단위 |
+|---|---|---|
+| `per_device_train_batch_size` (BPD) | 학습 micro-step 하나에서 **GPU 하나가** 처리하는 행 수 | 행 |
+| `num_processes` | 프로세스(=GPU) 개수. `world_size` | — |
+| `gradient_accumulation_steps` (GA) | optimizer step 하나를 만드는 micro-step 수 | — |
+| `num_generations` (**G**) | 프롬프트 하나당 만들 후보 수 = **그룹 크기** | — |
+| `steps_per_generation` | 생성 **1회**가 몇 개의 micro-step 을 먹여살리는가 | — |
+| `generation_batch_size` | 생성 1회에서 만드는 **전역** 행 수 | 행 |
+| `num_iterations` (μ) | 같은 생성 배치로 optimizer step 을 몇 번 밟는가 (기본 1) | — |
+
+`steps_per_generation` 과 `num_iterations` 이 헷갈리기 쉬운데 방향이 다르다.
+`steps_per_generation` 은 **한 optimizer step 안에서** 생성을 몇 개의 micro-step 에 나눠 쓰는지이고,
+`num_iterations` 은 **같은 데이터로 optimizer step 자체를 몇 번** 반복하는지(PPO 의 epoch)다.
+
+### 세 값이 서로를 정하는 방식
+
+`generation_batch_size` 와 `steps_per_generation` 은 **같은 하나를 다르게 표현한 것**이라 둘 중
+하나만 준다. 셋 중 어느 분기로 가든 결론은 하나다 (`grpo_config.py:678-696`):
 
 ```python
-# GRPOConfig.__post_init__
-steps_per_generation   = gradient_accumulation_steps                    # 기본값
-generation_batch_size  = per_device_train_batch_size × num_processes × steps_per_generation
-assert generation_batch_size % num_generations == 0                     # 그룹이 쪼개지면 안 되니까
+generation_batch_size == per_device_train_batch_size × num_processes × steps_per_generation
 ```
+
+| 준 값 | TRL 이 하는 일 |
+|---|---|
+| 둘 다 안 줌 (기본) | `steps_per_generation = gradient_accumulation_steps` 로 두고 위 식으로 `generation_batch_size` 계산 |
+| `generation_batch_size` 만 | 전역 배치(`BPD × num_processes`)로 나눠 `steps_per_generation` 을 **역산**. 안 나눠떨어지면 에러 |
+| `steps_per_generation` 만 | 위 식으로 `generation_batch_size` 계산 |
+| 둘 다 | **에러** — "can not be both configured at the same time" |
+
+기본값(`steps_per_generation = GA`)이 뜻하는 바가 중요하다: 이때
+`generation_batch_size = BPD × num_processes × GA` 는 정확히 **한 optimizer step 이 소비하는 전역
+행 수**와 같다. 즉 **optimizer step 마다 정확히 한 번 생성한다.** `steps_per_generation` 을 GA 보다
+작게 주면 한 optimizer step 안에서 여러 번 생성하고, 크게 주면 여러 optimizer step 이 같은 생성
+결과를 나눠 쓴다(=정책이 이미 갱신된 뒤의 데이터라 off-policy 가 되고, 그래서 이때만
+`old_per_token_logps` 를 따로 계산한다 — §3 참고).
+
+### 나눠떨어져야 하는 조건들
 
 ```python
-# _get_train_sampler
-RepeatSampler(mini_repeat_count=num_generations,
-              batch_size=generation_batch_size // num_generations, ...)
+if generation_batch_size % num_generations != 0:   # grpo_config.py:708
+    raise ValueError(...)
+if num_generations < 2:                            # :714
+    raise ValueError(...)
 ```
 
-`mini_repeat_count` 가 핵심이다. 데이터로더는 **같은 프롬프트를 G 번 연속으로 흘려보낸다**:
+**왜 나눠떨어져야 하나.** 어드밴티지가 `rewards.view(-1, num_generations)` 로 계산된다. 생성 배치에
+그룹이 **정수 개**로 딱 들어가지 않으면 이 reshape 자체가 불가능하고, 억지로 맞추면 어떤 그룹은
+후보 일부만으로 평균·표준편차를 내게 된다 — 비교 기준이 그룹마다 달라져 어드밴티지가 망가진다.
+그래서 "부분 그룹 금지"를 config 단계에서 막는다.
+
+`num_generations >= 2` 인 이유도 같다. 후보가 1개면 그룹 평균이 자기 자신이라 어드밴티지가 항상 0 이
+되어 학습 신호가 아예 없다.
+
+eval 을 켜면 조건이 하나 더 붙는다 (`:700`):
+`per_device_eval_batch_size × num_processes` 도 `num_generations` 로 나눠떨어져야 한다.
+
+### 데이터로더가 복제한다 — `RepeatSampler`
+
+```python
+# _get_train_sampler (grpo_trainer.py:751)
+RepeatSampler(
+    mini_repeat_count = num_generations,                        # 같은 프롬프트를 연속 G 번
+    batch_size        = generation_batch_size // num_generations,  # 한 배치의 "고유 프롬프트" 수
+    repeat_count      = num_iterations * steps_per_generation,     # 같은 묶음을 몇 번 더 흘릴지
+)
+```
+
+세 파라미터가 각각 다른 축을 담당한다 (TRL docstring 의 그림, `mini_repeat_count=3`):
 
 ```
-prompt 스트림 : p0 p0 p1 p1 p2 p2 p3 p3 ...     (G=2)
+mini_repeat_count = 3
+      -   -   -
+     [0,  0,  0,  1,  1,  1,  2,  2,  2,  3,  3,  3,      |
+      4,  4,  4,  5,  5,  5,  6,  6,  6,  7,  7,  7,      |  repeat_count = 2
+      0,  0,  0,  1,  1,  1,  2,  2,  2,  3,  3,  3, ...] |
+      ---------   ---------   ---------   ---------
+                   batch_size = 12
+```
+
+- `mini_repeat_count` = **G**: 그룹을 만든다. 같은 인덱스가 **연속으로** G 번 나온다.
+- `batch_size` = 한 생성 배치에 들어갈 **고유 프롬프트 개수**. `generation_batch_size // G` 다.
+- `repeat_count` = 같은 프롬프트 묶음을 다시 흘리는 횟수. `num_iterations × steps_per_generation`.
+
+그래서 실제 스트림은 이렇게 생겼다 (G=2):
+
+```
+prompt 스트림 : p0 p0 p1 p1 p2 p2 p3 p3 ...
 ```
 
 즉 **그룹은 배치 안의 G 개의 연속된 행**일 뿐이고, 별도의 차원이나 별도의 forward 가 아니다.
 `_generate_and_score_completions` 도 `prompts = [x["prompt"] for x in inputs]` 로 그냥 받는다 —
 이미 복제된 상태로 온다.
+
+### 숫자로 확인
+
+GPU 4장 기준.
+
+| | 기본 스크립트 | 우리 predictor 후보 |
+|---|---|---|
+| `per_device_train_batch_size` | 1 | 2 |
+| `gradient_accumulation_steps` | 1 | 8 |
+| `num_generations` (G) | 2 | 4 |
+| → `steps_per_generation` | 1 | 8 |
+| → `generation_batch_size` | `1×4×1` = **4** | `2×4×8` = **64** |
+| 나눗셈 검사 | 4 % 2 = 0 ✓ | 64 % 4 = 0 ✓ |
+| **고유 프롬프트 / optimizer step** | 4/2 = **2 개** | 64/4 = **16 개** |
+| 생성 시 GPU 당 행 수 | `1×1` = 1 | `2×8` = **16** |
+| 학습 시 GPU 당 행 수 | 1 | 2 |
+
+기본 스크립트에서는 GPU 당 1행이라 **G=2 짜리 그룹이 GPU 2장에 걸친다.** 문제는 없다 — 보상을 전
+프로세스에서 gather 한 뒤 그룹 정규화하고 다시 자기 몫만 잘라 간다(`process_slice`,
+`grpo_trainer.py:542`).
+
+여기서 실무적으로 중요한 것 하나: **전역 배치를 고정한 채 G 를 키우면 optimizer step 당 고유
+디자인 수가 그만큼 줄어든다.** 위 표에서 `generation_batch_size=64` 일 때 G=4 면 디자인 16개지만
+G=8 이면 8개다. G 를 키우면 그룹 안 비교는 촘촘해지지만 한 스텝이 보는 디자인 다양성은 반으로
+준다 — 둘 다 원하면 `generation_batch_size`(= BPD 나 GA)를 같이 키워야 하고, 그러면 §3 의 KV 가
+선형으로 늘어난다.
 
 ### 단계별 실제 배치 크기 (GPU 하나 기준)
 
@@ -172,15 +272,8 @@ prompt 스트림 : p0 p0 p1 p1 p2 p2 p3 p3 ...     (G=2)
 
 생성이 gradient accumulation 단위마다 도는 게 아니라 **`steps_per_generation` 스텝치를 한 번에**
 만들어 버퍼에 넣고(`_buffered_inputs`), 이후 accumulation 스텝들이 그 버퍼를 잘라 쓴다
-(`split_tensor_dict(generation_batch, steps_per_generation)`). 그래서 생성 단계의 배치가 가장 크다.
-
-기본 스크립트(`BPD=1, grad_accum=1, G=2`)로 4 GPU 를 쓰면
-`generation_batch_size = 1 × 4 × 1 = 4`, GPU 당 1행이다. 이때 G=2 짜리 그룹은 **GPU 2개에 걸친다** —
-문제는 없다. 보상을 전 프로세스에서 gather 한 뒤 그룹 정규화하고 다시 자기 몫만 잘라 간다
-(`process_slice`).
-
-우리 predictor 설정(예: `BPD=2, grad_accum=8`)이면 생성 배치가 GPU 당 **16행**이 된다. 이게 메모리
-피크를 만드는 지점이다.
+(`split_tensor_dict(generation_batch, steps_per_generation)`). 그래서 생성 단계의 배치가 가장 크고,
+위 표의 `BPD=2, grad_accum=8` 이면 GPU 당 16행 — 여기가 메모리 피크다.
 
 ### "프롬프트가 같으니 prefill 이 더 싸지 않나" — 지금 경로에서는 아니다
 
