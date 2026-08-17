@@ -174,10 +174,53 @@ generation_batch_size == per_device_train_batch_size × num_processes × steps_p
 
 기본값(`steps_per_generation = GA`)이 뜻하는 바가 중요하다: 이때
 `generation_batch_size = BPD × num_processes × GA` 는 정확히 **한 optimizer step 이 소비하는 전역
-행 수**와 같다. 즉 **optimizer step 마다 정확히 한 번 생성한다.** `steps_per_generation` 을 GA 보다
-작게 주면 한 optimizer step 안에서 여러 번 생성하고, 크게 주면 여러 optimizer step 이 같은 생성
-결과를 나눠 쓴다(=정책이 이미 갱신된 뒤의 데이터라 off-policy 가 되고, 그래서 이때만
-`old_per_token_logps` 를 따로 계산한다 — §3 참고).
+행 수**와 같다. 즉 **optimizer step 마다 정확히 한 번 생성한다.**
+
+### `steps_per_generation` 과 `gradient_accumulation_steps` 가 다른 경우
+
+둘은 **다른 것을 센다.** GA 는 "언제 `optimizer.step()` 을 부르나", `steps_per_generation` 은
+"언제 `generate()` 를 다시 부르나"다. 기본값이 같을 뿐 독립적인 축이다.
+
+```python
+generate_every = steps_per_generation × num_iterations       # grpo_trainer.py:1064
+if self._step % generate_every == 0:
+    generation_batch = self._generate_and_score_completions(...)   # 생성 + 어드밴티지까지
+    generation_batch = shuffle_sequence_dict(generation_batch)     # 그룹 인접성을 깬다
+    self._buffered_inputs = split_tensor_dict(generation_batch, steps_per_generation)
+inputs = self._buffered_inputs[self._step % steps_per_generation]
+```
+
+**세 가지 경우가 있다.**
+
+| | 무슨 일이 일어나나 | 정책 | 쓰는 이유 |
+|---|---|---|---|
+| `steps_per_generation = GA` (기본) | optimizer step 마다 정확히 1번 생성 | on-policy | 기본값 |
+| `steps_per_generation < GA` (GA 를 나눠야) | optimizer step 하나 안에서 **여러 번** 생성 | **on-policy** | **생성 배치를 줄여 메모리 피크를 낮춘다** |
+| `steps_per_generation > GA` | 생성 1번이 **여러 optimizer step** 에 걸침 | off-policy | 생성이 비싸니 재사용해 처리량을 올린다 |
+
+`steps_per_generation < GA` 여도 **on-policy 가 유지된다**는 게 핵심이다. optimizer step 이 끝나기
+전까지는 가중치가 안 바뀌므로, 같은 optimizer step 안에서 두 번 생성하든 한 번 생성하든 정책은
+동일하다. 그래서 이건 **순수한 메모리/속도 트레이드오프**다 — 생성 배치가 작아져 KV 피크가 줄고,
+대신 `generate()` 호출이 늘어 느려진다.
+
+반대로 `steps_per_generation > GA` 나 `num_iterations > 1`(μ) 이면 이미 갱신된 정책으로 옛 데이터를
+학습하게 되므로 importance sampling 보정이 필요하다. TRL 이 그 조건을 정확히 이렇게 잡는다:
+
+```python
+# grpo_trainer.py:442 — "aligned" 면 old == current 라 계산을 건너뛴다
+if gradient_accumulation_steps % (steps_per_generation * num_iterations) != 0:
+    old_per_token_logps = <추가 forward 1회>
+else:
+    old_per_token_logps = None
+```
+
+**`<=` 가 아니라 나눠떨어짐**이 조건이다. `GA=8` 기준으로 `steps_per_generation` 이 1·2·4·8 이면
+정렬되고(추가 forward 없음), 3·5·16 이면 어긋나 forward 가 한 번 더 붙는다. 메모리를 아끼려고
+줄일 때는 **GA 의 약수**로 잡아야 공짜다.
+
+한 가지 더: 생성 직후 `shuffle_sequence_dict` 이 배치를 섞는다. 어드밴티지는 **섞기 전에 이미
+계산**되므로(`_generate_and_score_completions` 안에서), 그룹 멤버가 micro-batch 나 GPU 로 흩어져도
+문제가 없다. 오히려 같은 그룹이 한 micro-batch 에 몰려 gradient 가 상관되는 것을 막아준다.
 
 ### 나눠떨어져야 하는 조건들
 
@@ -256,11 +299,36 @@ GPU 4장 기준.
 프로세스에서 gather 한 뒤 그룹 정규화하고 다시 자기 몫만 잘라 간다(`process_slice`,
 `grpo_trainer.py:542`).
 
-여기서 실무적으로 중요한 것 하나: **전역 배치를 고정한 채 G 를 키우면 optimizer step 당 고유
-디자인 수가 그만큼 줄어든다.** 위 표에서 `generation_batch_size=64` 일 때 G=4 면 디자인 16개지만
-G=8 이면 8개다. G 를 키우면 그룹 안 비교는 촘촘해지지만 한 스텝이 보는 디자인 다양성은 반으로
-준다 — 둘 다 원하면 `generation_batch_size`(= BPD 나 GA)를 같이 키워야 하고, 그러면 §3 의 KV 가
-선형으로 늘어난다.
+### 정리하면 — 자유도는 둘뿐이다
+
+세는 단위를 **행 = (프롬프트, 생성) 쌍**으로 통일하면 전부 한 줄로 정리된다.
+
+```
+micro-step 1회 (전역)  = BPD × num_processes                    행
+optimizer step 1회     = BPD × num_processes × GA               행   ← 전역 배치
+                       = generation_batch_size                       (기본 설정에서)
+                       = 고유 프롬프트 수 × G                          행
+```
+
+따라서:
+
+```
+optimizer step 당 고유 프롬프트 수 = 전역 배치 행 수 / G
+```
+
+**전역 배치와 G 를 정하면 한 업데이트가 보는 고유 디자인 수는 자동으로 결정된다.** 따로 정할 수
+있는 값이 아니다. 위 표의 `generation_batch_size=64` 로 보면:
+
+| G | optimizer step 당 고유 디자인 | 그룹 내 비교 |
+|---|---|---|
+| 2 | 32 | 성기다 (둘 중 하나가 평균 위) |
+| 4 | 16 | |
+| 8 | **8** | 촘촘하다 |
+
+G 를 키우면 어드밴티지 추정은 좋아지지만 **한 스텝이 보는 디자인 다양성이 반비례로 줄어든다.**
+둘 다 원하면 전역 배치 자체를 키워야 하고(BPD 나 GA), 그러면 §3 의 KV 가 선형으로 늘어난다 —
+정확히는 BPD 를 키울 때 늘어난다. GA 를 키우는 쪽은 `steps_per_generation` 을 GA 의 약수로 따로
+잡아두면 생성 배치를 키우지 않고도 전역 배치만 늘릴 수 있다.
 
 ### 단계별 실제 배치 크기 (GPU 하나 기준)
 
