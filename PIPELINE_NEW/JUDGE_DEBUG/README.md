@@ -45,6 +45,34 @@ python PIPELINE_NEW/JUDGE_DEBUG/judge_debug.py --prompt 03_choose_and_fix.txt \
     --backend openai --model gpt-5 --limit 30
 ```
 
+### 브라우저에서 OpenAI 모델 쓰기
+
+키를 주고 띄운 뒤, 화면에서 backend 를 `openai` 로 바꾸고 모델 이름을 넣으면 된다.
+
+```bash
+export OPENAI_API_KEY=sk-...
+python PIPELINE_NEW/JUDGE_DEBUG/serve_judge_debug.py --port 8620
+#   또는 export 없이:  --openai-key sk-...
+```
+
+기동 로그에 `[judge-lab] openai backend: key present` 가 찍히면 준비된 것이다. 화면에서:
+
+1. backend 드롭다운 `vllm` → `openai`
+2. 모델 칸에 이름 (`gpt-5` 가 자동으로 채워진다. 비워두면 안 된다 — vLLM 과 달리 서버에 물어볼 수
+   없다)
+3. vLLM URL 칸은 자동으로 비활성화된다
+4. Run
+
+키가 없으면 스택 트레이스 대신 **안내 문구**가 오른쪽에 뜬다. vLLM 서버는 켜져 있지 않아도 되고,
+같은 프롬프트를 backend 만 바꿔가며 두 모델에 번갈아 물어볼 수 있다.
+
+`temperature` 는 그대로 전달되지만 reasoning 계열 모델은 기본값 외를 거부하므로 `1.0` 이면 생략한다.
+토큰 한도는 `max_completion_tokens` 로 보낸다(신형 모델이 `max_tokens` 를 거부한다).
+
+이미지는 vLLM 과 같은 개수·해상도로 보낸다. **자산이 많은 turn 은 요청이 커지므로**(요소별 자산 +
+캔버스 + 후보 전부) 과금 전에 `judge_debug.py --limit 1` 로 한 케이스만 재보는 편이 좋다 —
+`decision.json` 의 `tokens` 에 실제 사용량이 남는다.
+
 결과는 `JUDGE_DEBUG/OUT/<프롬프트이름>__<백엔드>/` 에 케이스별로 쌓이고, `summary.jsonl` 하나로
 요약된다. 프롬프트 두 개 비교는 요약 파일 두 개의 diff 다.
 

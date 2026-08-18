@@ -145,7 +145,10 @@ class OpenAIBackend(Backend):
         self.api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
         self.base = base_url.rstrip("/")
         if not self.api_key:
-            raise SystemExit("OPENAI_API_KEY is not set (export it, or pass --openai-key)")
+            # RuntimeError, not SystemExit: the browser UI runs this inside a request handler and
+            # SystemExit is a BaseException, so it would kill the thread instead of showing why.
+            raise RuntimeError("no OpenAI API key. export OPENAI_API_KEY, or start the lab with "
+                               "--openai-key sk-...")
 
     def _url(self):
         return f"{self.base}/chat/completions"
@@ -175,4 +178,4 @@ def make_backend(spec: str, *, model: str, vllm_url: str, openai_key: str | None
         return VLLMBackend(model, url=vllm_url, **kw)
     if spec == "openai":
         return OpenAIBackend(model, api_key=openai_key, **kw)
-    raise SystemExit(f"unknown backend {spec!r} (expected vllm or openai)")
+    raise RuntimeError(f"unknown backend {spec!r} (expected vllm or openai)")

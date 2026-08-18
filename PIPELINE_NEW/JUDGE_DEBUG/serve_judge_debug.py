@@ -92,6 +92,13 @@ async function run(save) {
   document.body.classList.remove('busy');
 }
 function sel(id) { return document.getElementById(id); }
+function onBackend() {
+  // the vLLM URL is meaningless for the hosted API, and the model must be named explicitly
+  const openai = sel('backend').value === 'openai';
+  sel('vllm_url').disabled = openai;
+  sel('model').placeholder = openai ? 'model, e.g. gpt-5' : 'model (blank = served)';
+  if (openai && !sel('model').value) sel('model').value = 'gpt-5';
+}
 async function loadPrompt() {
   const r = await fetch('/prompt?name=' + encodeURIComponent(sel('prompt_name').value));
   document.getElementById('prompt').value = await r.text();
@@ -104,9 +111,11 @@ def esc(x):
 
 
 class State:
-    def __init__(self, run, out):
+    def __init__(self, run, out, openai_key=None):
         self.run = run
         self.out = out
+        # falls back to OPENAI_API_KEY inside the backend when this is None
+        self.openai_key = openai_key
         self.case_list = []
         self.reload_cases()
 
@@ -140,7 +149,8 @@ def page(state: State, sel_case: str | None) -> bytes:
     </div>
     <textarea id='prompt' spellcheck='false'>{esc(text)}</textarea>
     <div class='row'>
-      <select id='backend'><option value='vllm'>vllm</option><option value='openai'>openai</option></select>
+      <select id='backend' onchange='onBackend()'>
+        <option value='vllm'>vllm</option><option value='openai'>openai</option></select>
       <input id='model' placeholder='model (blank = served)' style='flex:1'>
       <input id='temperature' value='0.0' size='4' title='temperature'>
       <input id='max_tokens' value='1024' size='6' title='max tokens'>
@@ -152,7 +162,9 @@ def page(state: State, sel_case: str | None) -> bytes:
     </div>
     <p class='muted' style='font-size:11px'>slots: $canvas_width $canvas_height $current_group
       $target_group_elements $candidate_block $candidate_elements $accepted_elements
-      $previous_canvas_block $n_candidates $max_candidate</p>
+      $previous_canvas_block $group_assets_block $n_candidates $max_candidate</p>
+    <p class='muted' style='font-size:11px'>openai 를 고르면 모델 이름을 직접 넣는다(gpt-5 등).
+      키는 <code>OPENAI_API_KEY</code> 또는 실행 시 <code>--openai-key</code>.</p>
   </div>
   <div class='pane'><div id='result'><p class='muted'>pick a case and hit Run.</p></div></div>
 </div>
@@ -268,6 +280,7 @@ def make_handler(state: State):
 
                 backend = backends.make_backend(
                     spec, model=model, vllm_url=one("vllm_url"),
+                    openai_key=state.openai_key,
                     temperature=float(one("temperature", "0") or 0),
                     max_tokens=int(one("max_tokens", "1024") or 1024))
 
@@ -283,6 +296,11 @@ def make_handler(state: State):
                 html_out = result_html(case, row, decision, prompt_text,
                                        row.get("edited_png"), row["chosen_png"])
                 return self._send(200, "text/html; charset=utf-8", html_out.encode("utf-8"))
+            except RuntimeError as exc:
+                # configuration problems (missing key, unknown backend) -- say what to do, not
+                # where it raised
+                return self._send(200, "text/html; charset=utf-8",
+                                  f"<p class='bad'>{esc(exc)}</p>".encode())
             except Exception:
                 tb = traceback.format_exc()
                 return self._send(200, "text/html; charset=utf-8",
@@ -297,10 +315,16 @@ def main():
     ap.add_argument("--out", default=os.path.join(HERE, "OUT", "lab"))
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8620)
+    ap.add_argument("--openai-key", default=None,
+                    help="for the openai backend; defaults to $OPENAI_API_KEY")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    state = State(a.run, a.out)
+    state = State(a.run, a.out, openai_key=a.openai_key)
+    have_key = bool(a.openai_key or os.environ.get("OPENAI_API_KEY"))
+    key_note = ("key present" if have_key
+                else "NO KEY -- export OPENAI_API_KEY or pass --openai-key to use it")
     print(f"[judge-lab] {len(state.case_list)} cases from {a.run}")
+    print(f"[judge-lab] openai backend: {key_note}")
     print(f"[judge-lab] http://{a.host}:{a.port}/   (results -> {a.out})")
     ThreadingHTTPServer((a.host, a.port), make_handler(state)).serve_forever()
 
