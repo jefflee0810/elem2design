@@ -14,6 +14,7 @@ $current_group
 [ELEMENTS IN THIS GROUP]
 $target_group_elements
 
+$previous_canvas_block
 $candidate_block
 
 [THE NUMBERS BEHIND EACH CANDIDATE]

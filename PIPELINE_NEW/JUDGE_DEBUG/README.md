@@ -106,11 +106,14 @@ python PIPELINE_NEW/JUDGE_DEBUG/serve_judge_debug.py --port 8620
 | `$candidate_block` | `[CANDIDATE k]` + 후보마다 `<image>` |
 | `$candidate_elements` | 후보별 raw element JSON (숫자까지 보게 할 때) |
 | `$accepted_elements` | 원래 실행이 확정한 element JSON |
-| `$previous_canvas_block` | `[CANVAS BEFORE THIS TURN]` + `<image>` (turn 0 이면 빈 문자열) |
+| `$previous_canvas_block` | `[CANVAS BEFORE THIS TURN]` + `<image>`. turn 0 이면 **빈 문자열**이라 슬롯도 안 생긴다. 딸린 프롬프트들은 파이프라인과 같이 `$candidate_block` **바로 앞**에 둔다 — judge 가 무엇과 비교하는지 먼저 보게 |
 | `$group_assets_block` | `[ELEMENT k ASSET]` + 이미지 요소별 `<image>` — 인벤토리 대신 별도 블록으로 보여줄 때 (둘 다 쓰면 블록이 이기고 인벤토리는 슬롯을 안 연다) |
 | `$n_candidates` `$max_candidate` | N, N-1 |
 
 `<image>` 는 프롬프트에 **나타나는 순서대로** 실제 그림으로 치환된다.
+
+템플릿이 `$previous_canvas_block` 을 아예 안 쓰면 그림을 잃지 않도록 맨 앞에 붙여주지만, 그러면
+프롬프트 첫 줄이 캔버스가 되어 읽기 이상해진다. **직접 넣어서 위치를 정하는 편이 낫다.**
 
 > **`<image>` 를 손으로 쓰지 말 것.** 위 슬롯들만 쓰면 된다. 내부적으로는 키 있는 마커
 > (`<image:cand:0>`)로 주소지정하므로 블록 순서를 바꿔도 그림이 따라가고, 맨손 `<image>` 는
