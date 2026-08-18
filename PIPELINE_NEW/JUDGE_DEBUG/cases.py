@@ -49,11 +49,24 @@ class Case:
     accepted_text: str             # what the run committed for this turn
     original_choice: int | None
     original_mode: str | None
+    original_pool: list[int] | None = None   # `[CANDIDATE k]` in the run's prompt was pool[k]
     meta: dict = field(default_factory=dict)
 
     @property
     def label(self) -> str:
         return f"{self.dirname}/{self.turn}"
+
+    @property
+    def run_labels_were_shifted(self) -> bool:
+        """Did the original run's `[CANDIDATE k]` mean something other than cand_k.png?
+
+        run_pipeline judges only the candidates that pass the coverage gate and numbers them by
+        their position in that pool, so a filtered pool renumbers the labels. Rare (2 of 1561
+        turns) but it makes the saved prompt read wrong. The lab always labels by the real
+        candidate index, so this only ever describes the run being compared against.
+        """
+        pool = self.original_pool
+        return bool(pool) and pool != list(range(len(self.candidates)))
 
     def target_lines(self, *, asset_marker: bool = True) -> str:
         """`element 16: kind=text, text="..."` / `element 22: kind=image, asset=<image:asset:22>`.
@@ -157,6 +170,7 @@ def load_case(run: str, dirname: str, turn: str) -> Case | None:
         accepted_text=_load(os.path.join(tdir, "accepted.txt"), "") or "",
         original_choice=judge.get("chosen"),
         original_mode=judge.get("mode"),
+        original_pool=judge.get("pool"),
         meta=meta,
     )
 

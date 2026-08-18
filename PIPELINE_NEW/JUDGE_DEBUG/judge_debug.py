@@ -171,6 +171,9 @@ def run_case(case, template, backend, out_dir, *, order_mode=None, do_render=Tru
         "original_choice": case.original_choice,
         "choice": chosen,
         "agrees_with_run": (case.original_choice == chosen),
+        # the run numbered its labels by pool position; the lab numbers by candidate index, so a
+        # filtered pool means the two prompts asked about differently-numbered pictures
+        "run_labels_shifted": case.run_labels_were_shifted,
         "reason": decision["reason"],
         "mode": decision["mode"],
         "n_edits": len(decision["edits"]),
@@ -247,6 +250,8 @@ def main():
                        do_render=not a.no_render)
         rows.append(row)
         flag = "=" if row["agrees_with_run"] else "*"
+        if row["run_labels_shifted"]:
+            flag = "?"          # the run's own numbering differed; the comparison is not like-for-like
         edit = f"  edits={row['n_edits']}" if row["n_edits"] else ""
         err = f"  ERROR {row['error'][:60]}" if row.get("error") else ""
         print(f"  {flag} {row['case']:44} run={row['original_choice']} -> {row['choice']}"

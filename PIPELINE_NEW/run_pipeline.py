@@ -273,9 +273,14 @@ def run_design(record, session_factory, planner: PlannerClient, judge: JudgeClie
             chosen = pool[min(rel, len(pool) - 1)]
         _write(os.path.join(tdir, "judge_prompt.txt"), jinfo.get("prompt", ""))
         _write(os.path.join(tdir, "judge_raw.txt"), jinfo.get("raw", ""))
+        # `[CANDIDATE k]` in the prompt is the k-th member of the pool, not cand_k.png. They agree
+        # whenever the coverage gate keeps everything (measured: 1559 of 1561 turns), but when it
+        # does not, reading the saved prompt against the cand_*.png files silently misleads. The
+        # map makes the artifact self-describing; `chosen` is always the cand_*.png index.
         _dump(os.path.join(tdir, "judge.json"),
               {"chosen": chosen, "pool": pool, "mode": jinfo.get("mode"),
-               "error": jinfo.get("error")})
+               "error": jinfo.get("error"),
+               "label_to_candidate": {str(k): c for k, c in enumerate(pool)}})
         _dump(os.path.join(tdir, "cand_meta.json"),
               {"distinct": len(set(c.line for c in parsed)),
                "candidates": [c.meta() for c in parsed]})

@@ -60,7 +60,8 @@ python PIPELINE_NEW/JUDGE_DEBUG/judge_debug.py --prompt 03_choose_and_fix.txt \
 | `previous_canvas` | 이 turn 직전의 캔버스 |
 | `candidates` | 후보 렌더 PNG **와** 그걸 만든 element JSON |
 | `accepted_text` | 원래 실행이 이 turn 에 확정한 것 |
-| `original_choice` | 원래 judge 가 고른 번호 — 비교 기준 |
+| `original_choice` | 원래 judge 가 고른 번호 (`cand_*.png` 기준 절대 인덱스) |
+| `original_pool` | 원래 실행이 judge 에게 보인 후보들 — `run_labels_were_shifted` 참고 |
 
 기본적으로 **후보가 2개 이상이고 서로 다른** turn 만 준다. 후보가 바이트 단위로 같은 turn(배경 하나
 놓는 첫 턴 등)은 프롬프트를 어떻게 바꿔도 알려주는 게 없다. `--all-turns` 로 포함시킬 수 있다.
@@ -130,6 +131,33 @@ python PIPELINE_NEW/JUDGE_DEBUG/judge_debug.py --prompt 03_choose_and_fix.txt \
 둘 다 stdlib `urllib` 로만 부른다. 프롬프트 하나 해보자고 `openai` 패키지를 `e2d` 에 깔 이유가 없다.
 요청이 실패해도 예외를 던지지 않고 `error` 를 담아 돌려준다 — 30 케이스 중 하나가 타임아웃 났다고
 전체가 죽으면 안 된다.
+
+### 후보 번호 매기기 — lab 과 파이프라인이 다르다
+
+lab 은 `[CANDIDATE k]` 를 항상 **`cand_k.png`** 로 붙인다. 저장된 프롬프트를 읽고 그대로 파일을 열면
+된다.
+
+`run_pipeline` 은 다르다. coverage 게이트를 통과한 후보만 judge 에게 보이고, **pool 안에서의 위치**로
+번호를 매긴다:
+
+```python
+pool = [i for i, c in enumerate(parsed) if c.coverage >= best_cov]   # 절대 인덱스
+rel, _ = judge.choose(..., [renders[i] for i in pool])               # judge 는 pool 기준
+chosen = pool[rel]                                                   # 다시 절대로
+```
+
+`chosen` 은 제대로 되돌아오므로 **파이프라인 동작은 맞다.** 다만 pool 이 걸러졌을 때
+`judge_prompt.txt` 의 `[CANDIDATE 1]` 은 `cand_1.png` 가 아니다. 실측하면 드물다 —
+`qwen3_vl_pixel` 1,561 turn 중 **2건 (0.1%)**:
+
+```
+5952751995a7a863 turn_00  pool=[0,1,2,4]  -> [CANDIDATE 3] 은 cand_4.png
+5cb89d62adbc7960 turn_01  pool=[0,2,3]    -> [CANDIDATE 1] 은 cand_2.png
+```
+
+`judge.json` 에 `label_to_candidate` 를 남기도록 했고, lab 은 그런 케이스를 `run_labels_shifted`
+로 표시한다(CLI 에서 `?` 로 뜬다). 그 turn 은 원래 실행과 lab 이 서로 다르게 번호 매긴 그림을 두고
+물어본 것이라 **`original_choice` 와 직접 비교하면 안 된다.**
 
 ---
 
