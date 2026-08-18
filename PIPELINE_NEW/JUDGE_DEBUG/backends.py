@@ -73,31 +73,50 @@ class Backend:
     def _headers(self) -> dict: return {"Content-Type": "application/json"}
     def _payload(self, parts) -> dict: ...
 
+    def _adapt(self, payload: dict, error_body: str) -> dict | None:
+        """A payload the server might accept instead, or None to give up.
+
+        Model families differ in which optional fields they tolerate, and the list changes faster
+        than this file does. Rather than keep an allowlist, send the request and let a rejection
+        tell us what to drop.
+        """
+        return None
+
     def complete(self, parts: list[dict]) -> tuple[str, dict]:
         payload = self._payload(parts)
-        body = json.dumps(payload).encode("utf-8")
-        last = None
+        last, dropped = None, []
         for attempt in range(self.retries + 1):
             t0 = time.time()
+            body = json.dumps(payload).encode("utf-8")
             try:
                 req = urllib.request.Request(self._url(), data=body, headers=self._headers())
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     obj = json.loads(resp.read().decode("utf-8"))
                 msg = obj["choices"][0]["message"]
                 text = msg.get("content") or ""
-                return text, {
+                info = {
                     "backend": self.name, "model": self.model,
                     "seconds": round(time.time() - t0, 2),
                     "usage": obj.get("usage") or {},
                     "finish_reason": obj["choices"][0].get("finish_reason"),
                 }
+                if dropped:
+                    info["dropped_fields"] = dropped
+                return text, info
             except urllib.error.HTTPError as exc:
-                last = f"HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:400]}"
+                raw = exc.read().decode("utf-8", "replace")
+                last = f"HTTP {exc.code}: {raw[:400]}"
+                adapted = self._adapt(payload, raw)
+                if adapted is not None:
+                    dropped += [k for k in payload if k not in adapted]
+                    payload = adapted
+                    continue        # retry immediately: the request was wrong, not the server
             except Exception as exc:
                 last = f"{type(exc).__name__}: {exc}"
             if attempt < self.retries:
                 time.sleep(1.5 * (attempt + 1))
-        return "", {"backend": self.name, "model": self.model, "error": last}
+        return "", {"backend": self.name, "model": self.model, "error": last,
+                    "dropped_fields": dropped}
 
 
 class VLLMBackend(Backend):
@@ -157,16 +176,28 @@ class OpenAIBackend(Backend):
         return {"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"}
 
     def _payload(self, parts):
-        p = {
+        return {
             "model": self.model,
             "messages": [{"role": "user", "content": parts}],
             # the newer models reject `max_tokens`; this name is accepted by both generations
             "max_completion_tokens": self.max_tokens,
+            # Sent optimistically. The reasoning models accept only the default and answer
+            # "does not support 0.0 with this model" -- `_adapt` drops it and retries, which
+            # beats maintaining a list of which models those are.
+            "temperature": self.temperature,
         }
-        # reasoning models only accept the default temperature, so only send it when it differs
-        if self.temperature != 1.0:
-            p["temperature"] = self.temperature
-        return p
+
+    def _adapt(self, payload, error_body):
+        """Drop whichever optional field this model just refused."""
+        low = error_body.lower()
+        for field in ("temperature", "top_p"):
+            if field in payload and field in low and (
+                    "unsupported" in low or "does not support" in low
+                    or "only the default" in low):
+                out = dict(payload)
+                out.pop(field)
+                return out
+        return None
 
     def ready(self) -> bool:
         return bool(self.api_key)

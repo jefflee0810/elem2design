@@ -98,6 +98,9 @@ function onBackend() {
   sel('vllm_url').disabled = openai;
   sel('model').placeholder = openai ? 'model, e.g. gpt-5' : 'model (blank = served)';
   if (openai && !sel('model').value) sel('model').value = 'gpt-5';
+  // reasoning models accept only the default temperature; the backend drops it on rejection
+  // and retries anyway, but starting at 1 saves a wasted round trip
+  if (openai && sel('temperature').value === '0.0') sel('temperature').value = '1.0';
 }
 async function loadPrompt() {
   const r = await fetch('/prompt?name=' + encodeURIComponent(sel('prompt_name').value));

@@ -183,7 +183,7 @@ def run_case(case, template, backend, out_dir, *, order_mode=None, do_render=Tru
         "edited_png": rendered,
         "chosen_png": case.candidates[chosen].png,
         **{k: v for k, v in info.items() if k in ("backend", "model", "seconds", "error",
-                                                  "finish_reason")},
+                                                  "finish_reason", "dropped_fields")},
     }
     if info.get("usage"):
         row["tokens"] = info["usage"].get("total_tokens")

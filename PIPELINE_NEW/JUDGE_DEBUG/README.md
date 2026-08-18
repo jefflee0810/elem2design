@@ -66,8 +66,19 @@ python PIPELINE_NEW/JUDGE_DEBUG/serve_judge_debug.py --port 8620
 키가 없으면 스택 트레이스 대신 **안내 문구**가 오른쪽에 뜬다. vLLM 서버는 켜져 있지 않아도 되고,
 같은 프롬프트를 backend 만 바꿔가며 두 모델에 번갈아 물어볼 수 있다.
 
-`temperature` 는 그대로 전달되지만 reasoning 계열 모델은 기본값 외를 거부하므로 `1.0` 이면 생략한다.
-토큰 한도는 `max_completion_tokens` 로 보낸다(신형 모델이 `max_tokens` 를 거부한다).
+토큰 한도는 `max_completion_tokens` 로 보낸다 — 신형 모델이 `max_tokens` 를 거부한다.
+
+`temperature` 는 일단 보내고, 거부당하면 **빼고 다시 보낸다**:
+
+```
+Unsupported value: 'temperature' does not support 0.0 with this model.
+Only the default (1) value is supported.
+```
+
+reasoning 계열은 기본값(1)만 받는데, 어느 모델이 그런지는 모델 목록보다 빨리 바뀐다. 그래서
+허용 목록을 들고 있는 대신 서버가 거부하면 그 필드를 떼고 재시도한다(`Backend._adapt`). 무엇을
+뺐는지는 `decision.json` 의 `dropped_fields` 에 남는다. 브라우저에서 openai 를 고르면 temperature
+칸이 `1.0` 으로 바뀌는데, 왕복 한 번을 아끼려는 것뿐이고 0 으로 둬도 결과는 나온다.
 
 이미지는 vLLM 과 같은 개수·해상도로 보낸다. **자산이 많은 turn 은 요청이 커지므로**(요소별 자산 +
 캔버스 + 후보 전부) 과금 전에 `judge_debug.py --limit 1` 로 한 케이스만 재보는 편이 좋다 —
