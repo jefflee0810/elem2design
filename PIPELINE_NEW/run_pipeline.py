@@ -282,6 +282,7 @@ def run_design(record, session_factory, planner: PlannerClient, judge: JudgeClie
         _dump(os.path.join(tdir, "judge.json"),
               {"chosen": chosen, "pool": pool, "mode": jinfo.get("mode"),
                "error": jinfo.get("error"),
+               "assets_trimmed": jinfo.get("assets_trimmed", 0),
                "coverage": [c.coverage for c in parsed]})
         _dump(os.path.join(tdir, "cand_meta.json"),
               {"distinct": len(set(c.line for c in parsed)),

@@ -43,11 +43,31 @@ def _data_url(path: str) -> str:
 
 class JudgeClient:
     def __init__(self, url: str = "http://127.0.0.1:18011",
-                 model: str = "qwen3.5-9b-judge", timeout: float = 300.0, retries: int = 2):
+                 model: str = "qwen3.5-9b-judge", timeout: float = 300.0, retries: int = 2,
+                 max_images: int = 0):
         self.url = url.rstrip("/")
         self.model = model
         self.timeout = timeout
         self.retries = retries
+        # vLLM enforces --limit-mm-per-prompt and answers 400 when a request goes over. 0 asks the
+        # server what it allows; anything else pins it. Exceeding it costs the whole judgment, so
+        # the request is trimmed rather than sent to fail.
+        self.max_images = max_images or self._server_image_limit()
+
+    def _server_image_limit(self) -> int:
+        """What the server says it accepts, or a conservative 10 if it will not say."""
+        import json
+        import urllib.request
+
+        try:
+            with urllib.request.urlopen(f"{self.url}/v1/models", timeout=5) as r:
+                info = json.loads(r.read())["data"][0]
+            lim = (info.get("max_mm_per_prompt") or {}).get("image")
+            if isinstance(lim, int) and lim > 0:
+                return lim
+        except Exception:
+            pass
+        return 10
 
     def ready(self, timeout: float = 1800.0) -> bool:
         return wait_for(f"{self.url}/v1/models", timeout=timeout, label="judge")
@@ -83,6 +103,17 @@ class JudgeClient:
         # makes that loud instead of silent.
         images: list[str] = [p for p in (asset_paths or []) if p and os.path.exists(p)]
 
+        # If the request would exceed the server's image limit, drop ASSETS -- never candidates.
+        # A judgment made without seeing one element's artwork is still a judgment; one made
+        # without seeing the candidates is not.
+        budget = self.max_images - n - (1 if previous_canvas and os.path.exists(previous_canvas)
+                                        else 0)
+        trimmed = 0
+        if len(images) > max(0, budget):
+            trimmed = len(images) - max(0, budget)
+            images = images[: max(0, budget)]
+        kept_assets = len(images)          # count now: the canvas and candidates follow
+
         block_lines = []
         if previous_canvas and os.path.exists(previous_canvas):
             block_lines.append("[CANVAS BEFORE THIS TURN]\n<image>\n")
@@ -90,6 +121,18 @@ class JudgeClient:
         for cid, p in zip(ids, candidate_paths):     # labelled by id, matching cand_<id>.png
             block_lines.append(f"[CANDIDATE {cid}]\n<image>\n")
             images.append(p)
+
+        if trimmed:
+            # take the markers off the LAST `trimmed` image-element lines, so the slots that remain
+            # line up with the assets that were kept
+            out, seen = [], 0
+            for line in target_lines.split("\n"):
+                if "asset=<image>" in line:
+                    seen += 1
+                    if seen > kept_assets:
+                        line = line.replace(", asset=<image>", "").replace(" asset=<image>", "")
+                out.append(line)
+            target_lines = "\n".join(out)
 
         text = render_template(load_prompt(JUDGE), {
             "canvas_width": str(canvas_w),
@@ -105,8 +148,9 @@ class JudgeClient:
         # Every `<image>` is filled positionally, so a slot with no picture behind it silently
         # shifts every later image. Refuse to send a request that cannot line up.
         if text.count("<image>") != len(images):
-            return 0, {"mode": "slot_mismatch", "prompt": text, "raw": "",
-                       "error": f"{text.count('<image>')} slots vs {len(images)} images"}
+            return ids[0], {"mode": "slot_mismatch", "prompt": text, "raw": "",
+                            "assets_trimmed": trimmed,
+                            "error": f"{text.count('<image>')} slots vs {len(images)} images"}
 
         # split on the slots so each image becomes its own content part, in order
         parts, chunks = [], text.split("<image>")
@@ -130,6 +174,10 @@ class JudgeClient:
                              timeout=self.timeout, retries=self.retries)
             raw = resp["choices"][0]["message"]["content"] or ""
         except Exception as exc:
-            return 0, {"mode": "http_error", "error": str(exc), "prompt": text, "raw": ""}
+            return ids[0], {"mode": "http_error", "error": str(exc), "prompt": text, "raw": "",
+                            "assets_trimmed": trimmed}
 
-        return parse_judge_pick(raw, ids, prompt=text)
+        pick, info = parse_judge_pick(raw, ids, prompt=text)
+        if trimmed:
+            info["assets_trimmed"] = trimmed
+        return pick, info

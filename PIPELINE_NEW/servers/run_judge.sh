@@ -19,6 +19,7 @@ NAME="${JUDGE_NAME:-}"
 UTIL=0.85
 MAXLEN=16384
 PORT="${JUDGE_PORT:-18011}"
+MMLIMIT="${JUDGE_MM_LIMIT:-64}"   # images per request, see below
 EXTRA=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -28,6 +29,7 @@ while [ $# -gt 0 ]; do
     --util)    UTIL="$2";   shift 2 ;;
     --max-len) MAXLEN="$2"; shift 2 ;;
     --port)    PORT="$2";   shift 2 ;;
+    --mm-limit) MMLIMIT="$2"; shift 2 ;;
     *)         EXTRA+=("$1"); shift ;;
   esac
 done
@@ -60,9 +62,13 @@ export VLLM_USE_FLASHINFER_SAMPLER=0
 export NVCC_APPEND_FLAGS="-allow-unsupported-compiler"
 
 echo "[judge] $SNAP"
-echo "[judge] name=$NAME gpus=$GPUS tp=$TP util=$UTIL max_len=$MAXLEN port=$PORT"
+echo "[judge] name=$NAME gpus=$GPUS tp=$TP util=$UTIL max_len=$MAXLEN port=$PORT mm_limit=$MMLIMIT"
 
-# limit-mm-per-prompt must exceed N candidates + 1 previous canvas
+# limit-mm-per-prompt must cover EVERY picture one request can carry:
+#   the group's image-element assets + 1 previous canvas + N candidates
+# The assets are the unbounded part -- a decorative group can hold 30+ image elements -- and
+# going over is an HTTP 400 the pipeline can only answer by falling back to candidate 0.
+# 10 was sized before the assets were sent at all.
 exec conda run --no-capture-output -n e2d_junhwan \
     vllm serve "$SNAP" \
       --served-model-name "$NAME" \
@@ -71,6 +77,6 @@ exec conda run --no-capture-output -n e2d_junhwan \
       --tensor-parallel-size "$TP" \
       --max-model-len "$MAXLEN" \
       --gpu-memory-utilization "$UTIL" \
-      --limit-mm-per-prompt '{"image": 10}' \
+      --limit-mm-per-prompt "{\"image\": $MMLIMIT}" \
       --chat-template "$SNAP/chat_template.jinja" \
       "${EXTRA[@]}"
