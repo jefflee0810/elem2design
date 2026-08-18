@@ -253,34 +253,36 @@ def run_design(record, session_factory, planner: PlannerClient, judge: JudgeClie
             renders.append(p)
 
         # ---------------------------------------------------------------- judge
-        best_cov = max(c.coverage for c in parsed)
-        pool = [i for i, c in enumerate(parsed) if c.coverage >= best_cov - 1e-9]
+        # EVERY candidate is judged, whatever its coverage. There used to be a gate here that only
+        # passed the candidates tied at the best coverage, on the theory that one which dropped an
+        # element could look tidier and win on aesthetics. The judge now sees each element's source
+        # artwork, so "is anything missing" is something it can check directly -- and pre-filtering
+        # meant the labels were pool positions rather than candidate indices. With no filtering,
+        # `[CANDIDATE k]` is always cand_k.png.
+        pool = list(range(len(parsed)))
         if len(set(c.line for c in parsed)) == 1:
+            # not a gate: identical candidates make the question meaningless, so skip the call
             chosen, jinfo = 0, {"mode": "identical_candidates", "prompt": "", "raw": ""}
-        elif len(pool) == 1:
-            chosen, jinfo = pool[0], {"mode": "coverage_gate", "prompt": "", "raw": ""}
         else:
-            sub = [renders[i] for i in pool]
             # the group's image elements, in element order -- these fill the `asset=<image>`
             # slots the inventory opens, and must be in the same order as those lines
             assets = [os.path.join(design_data.ELEMENT_ROOT, record.render_image[i])
                       for i in target if record.is_image(i)]
-            rel, jinfo = judge.choose(
+            chosen, jinfo = judge.choose(
                 plan, record.canvas_width, record.canvas_height,
-                pr.predictor_element_lines(target, record.render_text), sub,
+                pr.predictor_element_lines(target, record.render_text), renders,
                 previous_canvas=canvas_path, asset_paths=assets,
+                candidate_ids=pool,
             )
-            chosen = pool[min(rel, len(pool) - 1)]
         _write(os.path.join(tdir, "judge_prompt.txt"), jinfo.get("prompt", ""))
         _write(os.path.join(tdir, "judge_raw.txt"), jinfo.get("raw", ""))
-        # `[CANDIDATE k]` in the prompt is the k-th member of the pool, not cand_k.png. They agree
-        # whenever the coverage gate keeps everything (measured: 1559 of 1561 turns), but when it
-        # does not, reading the saved prompt against the cand_*.png files silently misleads. The
-        # map makes the artifact self-describing; `chosen` is always the cand_*.png index.
+        # `chosen` is the cand_*.png index, and so is every `[CANDIDATE k]` in the prompt -- the
+        # two cannot drift now that all candidates are judged and labelled by index. Coverage is
+        # recorded rather than acted on, so a judge preferring incomplete candidates is visible.
         _dump(os.path.join(tdir, "judge.json"),
               {"chosen": chosen, "pool": pool, "mode": jinfo.get("mode"),
                "error": jinfo.get("error"),
-               "label_to_candidate": {str(k): c for k, c in enumerate(pool)}})
+               "coverage": [c.coverage for c in parsed]})
         _dump(os.path.join(tdir, "cand_meta.json"),
               {"distinct": len(set(c.line for c in parsed)),
                "candidates": [c.meta() for c in parsed]})

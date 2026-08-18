@@ -268,6 +268,47 @@ def fill_missing(cand: Candidate, target_ids, record, gt_attrs=None, next_order:
     return cand
 
 
+def parse_judge_pick(raw: str, ids, *, prompt: str = "", default=None):
+    """(candidate id, info) for a judge asked to answer with one of `ids`.
+
+    The prompt labels candidates by their real index, so the reply is used as-is when it names one
+    of them -- no position-to-index translation. Never raises: the judge must not be able to stall
+    the loop, so an unusable reply falls back to the first id and says so in `mode`.
+    """
+    ids = list(ids)
+    allowed = set(ids)
+    fallback = ids[0] if default is None else default
+    text = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.DOTALL).strip()
+
+    def coerce(k):
+        if k in allowed:
+            return k
+        # a model that ignored "numbered from 0" and answered 1-based; only meaningful when the
+        # ids are the usual contiguous run
+        if ids == list(range(len(ids))) and k == len(ids):
+            return ids[-1]
+        return None
+
+    obj = _balanced_json(text)
+    if isinstance(obj, dict) and "choice" in obj:
+        try:
+            k = coerce(int(obj["choice"]))
+            if k is not None:
+                return k, {"mode": "json", "prompt": prompt, "raw": raw}
+        except (TypeError, ValueError):
+            pass
+    m = re.search(r'"choice"\s*:\s*(\d+)', text)
+    if m:
+        k = coerce(int(m.group(1)))
+        if k is not None:
+            return k, {"mode": "regex", "prompt": prompt, "raw": raw}
+    for m in re.finditer(r"\b(\d+)\b", text):
+        k = coerce(int(m.group(1)))
+        if k is not None:
+            return k, {"mode": "loose", "prompt": prompt, "raw": raw}
+    return fallback, {"mode": "fallback", "prompt": prompt, "raw": raw}
+
+
 def parse_judge_choice(raw: str, n: int, default: int = 0):
     """(index0, mode). Never raises -- the judge must not be able to stall the loop.
 

@@ -23,7 +23,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from common.http import post_json, wait_for  # noqa: E402
-from common.parsing import parse_judge_choice  # noqa: E402
+from common.parsing import parse_judge_pick  # noqa: E402
 from common.prompt_render import JUDGE, load_prompt, render_template  # noqa: E402
 
 MAX_SIDE = 768  # keeps the request ~1 MB for N=3 and the vision token count bounded
@@ -54,13 +54,22 @@ class JudgeClient:
 
     def choose(self, turn_plan: dict, canvas_w: int, canvas_h: int, target_lines: str,
                candidate_paths: list[str], *, previous_canvas: str | None = None,
-               asset_paths: list[str] | None = None):
-        """(index0, info). `info` carries the prompt, raw reply and how the index was obtained."""
+               asset_paths: list[str] | None = None,
+               candidate_ids: list[int] | None = None):
+        """(candidate id, info). `info` carries the prompt, raw reply and how the id was obtained.
+
+        `candidate_ids` are the numbers the candidates are labelled with, and the number returned is
+        one of them -- so `[CANDIDATE 3]` is `cand_3.png` and a reply of 3 means candidate 3, with
+        no position-to-index translation anywhere. Defaults to 0..n-1.
+        """
         import json
 
         n = len(candidate_paths)
+        ids = list(candidate_ids) if candidate_ids is not None else list(range(n))
+        if len(ids) != n:
+            raise ValueError(f"{len(ids)} candidate ids for {n} candidates")
         if n == 1:
-            return 0, {"mode": "single", "prompt": "", "raw": ""}
+            return ids[0], {"mode": "single", "prompt": "", "raw": ""}
 
         # `target_lines` marks each image element as `asset=<image>` -- a real image slot, the same
         # pictures the predictor is shown. Those come FIRST in the prompt, before the canvas and the
@@ -78,8 +87,8 @@ class JudgeClient:
         if previous_canvas and os.path.exists(previous_canvas):
             block_lines.append("[CANVAS BEFORE THIS TURN]\n<image>\n")
             images.append(previous_canvas)
-        for k, p in enumerate(candidate_paths):      # 0-based, matching cand_<k>.png on disk
-            block_lines.append(f"[CANDIDATE {k}]\n<image>\n")
+        for cid, p in zip(ids, candidate_paths):     # labelled by id, matching cand_<id>.png
+            block_lines.append(f"[CANDIDATE {cid}]\n<image>\n")
             images.append(p)
 
         text = render_template(load_prompt(JUDGE), {
@@ -89,7 +98,8 @@ class JudgeClient:
             "target_group_elements": target_lines,
             "candidate_block": "\n".join(block_lines),
             "n_candidates": str(n),
-            "max_candidate": str(n - 1),
+            "max_candidate": str(max(ids)),
+            "candidate_ids": ", ".join(str(i) for i in ids),
         })
 
         # Every `<image>` is filled positionally, so a slot with no picture behind it silently
@@ -122,5 +132,4 @@ class JudgeClient:
         except Exception as exc:
             return 0, {"mode": "http_error", "error": str(exc), "prompt": text, "raw": ""}
 
-        idx, mode = parse_judge_choice(raw, n, default=0)
-        return idx, {"mode": mode, "prompt": text, "raw": raw}
+        return parse_judge_pick(raw, ids, prompt=text)

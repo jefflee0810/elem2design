@@ -34,9 +34,14 @@ earlier ones.
 Judge ONLY this group's placement. The design is being built one group at a time, so empty regions
 are expected — never penalise a candidate for elements that have not been placed yet.
 
-Candidates are numbered from 0. If two are genuinely indistinguishable, pick the lower number.
+Every candidate placed the same group, but they may not all have placed every element of it.
+A candidate that dropped an element is not a valid winner however tidy it looks — check each
+element of the group against the artwork shown above.
+
+Candidates are numbered $candidate_ids. Answer with one of those numbers. If two are genuinely
+indistinguishable, pick the lower one.
 
 [OUTPUT]
 Return exactly one JSON object and nothing else. No Markdown, no explanation outside the JSON.
 
-{"choice": <integer from 0 to $max_candidate>, "reason": "<one short sentence>"}
+{"choice": <one of: $candidate_ids>, "reason": "<one short sentence>"}
