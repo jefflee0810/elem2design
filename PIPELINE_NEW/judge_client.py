@@ -81,17 +81,19 @@ class JudgeClient:
     RESERVE_TOKENS = 2500      # prompt text + the reply; measured prompts run ~1.5k
 
     def _server_limits(self) -> dict:
-        """(image limit, context length) the server reports, with conservative fallbacks."""
+        """(image limit, context length) for the server we are pointed at.
+
+        `/v1/models` reports `max_model_len` but NOT `limit-mm-per-prompt`, so the image count
+        cannot be discovered -- it comes from `JUDGE_MM_LIMIT`, the same variable `run_judge.sh`
+        launches with, so one export configures both ends. The default matches that script's.
+        """
         import json
         import urllib.request
 
-        out = {"images": 10, "context": 16384}
+        out = {"images": int(os.environ.get("JUDGE_MM_LIMIT", 64)), "context": 16384}
         try:
             with urllib.request.urlopen(f"{self.url}/v1/models", timeout=5) as r:
                 info = json.loads(r.read())["data"][0]
-            lim = (info.get("max_mm_per_prompt") or {}).get("image")
-            if isinstance(lim, int) and lim > 0:
-                out["images"] = lim
             ctx = info.get("max_model_len")
             if isinstance(ctx, int) and ctx > 0:
                 out["context"] = ctx

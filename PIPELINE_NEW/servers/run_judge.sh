@@ -17,7 +17,12 @@ MODEL="${JUDGE_MODEL:-/data/jaeho/huggingface/hub/models--Qwen--Qwen3.5-9B}"
 GPUS="${JUDGE_GPU:-6}"
 NAME="${JUDGE_NAME:-}"
 UTIL=0.85
-MAXLEN=16384
+# 16 of the 27B's 64 layers are full attention (the rest linear), so KV is only 64KB/token and
+# the pool at util 0.85 holds ~500k tokens -- 16384 was leaving almost all of it unused. This does
+# not allocate: vLLM sizes the pool from --gpu-memory-utilization and only refuses to start if the
+# pool cannot hold ONE sequence this long. Raising it is what lets a judge request carry every
+# element's artwork (at 768px, ~576 tokens per image).
+MAXLEN=65536
 PORT="${JUDGE_PORT:-18011}"
 MMLIMIT="${JUDGE_MM_LIMIT:-64}"   # images per request, see below
 EXTRA=()

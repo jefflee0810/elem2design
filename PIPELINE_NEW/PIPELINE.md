@@ -231,18 +231,29 @@ element 22: kind=image, asset=<image>   ← 이미지 요소마다 1장 (element
 
 | | 무엇 | 넘기면 |
 |---|---|---|
-| 장수 | `--limit-mm-per-prompt` (`run_judge.sh` 기본 **64**, `--mm-limit`) | 400 |
-| 토큰 | `--max-model-len` (기본 16384) ÷ 이미지당 토큰 | 400 |
+| 장수 | `--limit-mm-per-prompt` (`run_judge.sh` 기본 **64**, `--mm-limit` / `JUDGE_MM_LIMIT`) | 400 |
+| 토큰 | `--max-model-len` (기본 **65536**, `--max-len`) ÷ 이미지당 토큰 | 400 |
+
+`max_model_len` 은 `/v1/models` 가 알려주지만 **장수 상한은 알려주지 않는다.** 그래서 클라이언트는
+`JUDGE_MM_LIMIT` 을 읽는다 — 런처와 같은 변수라 한 번 export 하면 양쪽이 맞는다.
 
 **장수 상한만 크게 잡아도 소용없다** — 토큰 쪽에서 막힌다. Qwen3.5(patch 16, merge 2) 기준 이미지당
 토큰은 `MAX_SIDE` 가 정한다:
 
-| `MAX_SIDE` | 이미지당 토큰 (3:4) | 16k 에 들어가는 장수 |
+| `MAX_SIDE` | 이미지당 토큰 (3:4) | 64k 에 들어가는 장수 |
 |---|---|---|
-| 384 | 108 | ~137 |
-| 512 | 192 | ~77 |
-| **768 (기본)** | **432** | **~34** |
-| 1024 | 768 | ~19 |
+| 384 | 108 | ~580 |
+| 512 | 192 | ~330 |
+| **768 (기본)** | **432** | **~145** |
+| 1024 | 768 | ~82 |
+
+**`--max-model-len` 을 65536 으로 잡은 이유**: 27B 는 64층 중 **16층만 full attention**(나머지는
+linear)이라 KV 가 토큰당 64KB 뿐이다. 2×48GB, util 0.85 에서 실제로 뜨는 KV 풀이 **375,137 토큰**
+이었다(`Maximum concurrency for 65,536 tokens per request: 5.72x`). 16384 는 그 대부분을 놀리고
+있었다. 그리고 `--max-model-len` 자체는 **할당하지 않는다** — vLLM 은 풀을 `--gpu-memory-utilization`
+으로 잡고, 풀이 이 길이의 시퀀스 하나도 못 담을 때만 기동을 거부한다.
+
+이제 실질 상한은 장수 쪽(64)이고, 실측으로 이미지 20장 요청이 잘림 없이 통과한다.
 
 `MAX_SIDE` 는 `judge_client.py` 의 상수이고 `JUDGE_IMAGE_SIDE` 로 덮어쓴다. 클라이언트가 보내기
 전에 긴 변을 이 값으로 줄인다.
