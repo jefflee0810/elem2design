@@ -261,10 +261,14 @@ def run_design(record, session_factory, planner: PlannerClient, judge: JudgeClie
             chosen, jinfo = pool[0], {"mode": "coverage_gate", "prompt": "", "raw": ""}
         else:
             sub = [renders[i] for i in pool]
+            # the group's image elements, in element order -- these fill the `asset=<image>`
+            # slots the inventory opens, and must be in the same order as those lines
+            assets = [os.path.join(design_data.ELEMENT_ROOT, record.render_image[i])
+                      for i in target if record.is_image(i)]
             rel, jinfo = judge.choose(
                 plan, record.canvas_width, record.canvas_height,
                 pr.predictor_element_lines(target, record.render_text), sub,
-                previous_canvas=canvas_path,
+                previous_canvas=canvas_path, asset_paths=assets,
             )
             chosen = pool[min(rel, len(pool) - 1)]
         _write(os.path.join(tdir, "judge_prompt.txt"), jinfo.get("prompt", ""))

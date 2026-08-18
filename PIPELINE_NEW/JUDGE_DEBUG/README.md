@@ -73,18 +73,19 @@ python PIPELINE_NEW/JUDGE_DEBUG/judge_debug.py --prompt 03_choose_and_fix.txt \
 |---|---|
 | `$canvas_width` `$canvas_height` | 캔버스 크기 (px) |
 | `$current_group` | `turn_plan` 을 pretty-print 한 JSON |
-| `$target_group_elements` | `element 16: kind=text, text="..."` 목록 |
+| `$target_group_elements` | `element 16: kind=text, text="..."` 목록. 이미지 요소는 `asset=<image>` 로 **그림 슬롯을 연다** |
 | `$candidate_block` | `[CANDIDATE k]` + 후보마다 `<image>` |
 | `$candidate_elements` | 후보별 raw element JSON (숫자까지 보게 할 때) |
 | `$accepted_elements` | 원래 실행이 확정한 element JSON |
 | `$previous_canvas_block` | `[CANVAS BEFORE THIS TURN]` + `<image>` (turn 0 이면 빈 문자열) |
+| `$group_assets_block` | `[ELEMENT k ASSET]` + 이미지 요소별 `<image>` — 인벤토리 대신 별도 블록으로 보여줄 때 (둘 다 쓰면 블록이 이기고 인벤토리는 슬롯을 안 연다) |
 | `$n_candidates` `$max_candidate` | N, N-1 |
 
-`<image>` 는 **순서대로** 실제 그림으로 치환된다.
+`<image>` 는 프롬프트에 **나타나는 순서대로** 실제 그림으로 치환된다.
 
-> **`<image>` 를 직접 쓰지 말 것.** 슬롯이 하나 늘어나면 그 뒤 그림이 전부 한 칸씩 밀리고 마지막
-> 후보는 그림 없이 간다. `build_prompt` 가 슬롯 수와 이미지 수를 대조해서 어긋나면 예외를 던진다 —
-> 아래 「이걸 만들다 찾은 버그」 참고.
+> **`<image>` 를 손으로 쓰지 말 것.** 위 슬롯들만 쓰면 된다. 내부적으로는 키 있는 마커
+> (`<image:cand:0>`)로 주소지정하므로 블록 순서를 바꿔도 그림이 따라가고, 맨손 `<image>` 는
+> 어디에 붙일지 알 수 없어 **예외로 거부**한다. 왜 이렇게까지 하는지는 아래 참고.
 
 ---
 
@@ -132,30 +133,42 @@ python PIPELINE_NEW/JUDGE_DEBUG/judge_debug.py --prompt 03_choose_and_fix.txt \
 
 ---
 
-## 이걸 만들다 찾은 버그 (파이프라인 쪽)
+## judge 가 받는 이미지
 
-`$target_group_elements` 의 이미지 요소 줄이 `element 22: kind=image, asset=<image>` 인데, 이
-`<image>` 가 **judge 프롬프트의 그림 슬롯과 같은 토큰**이다. 그래서 그룹에 이미지 요소가 하나라도
-있으면:
+**element 별 자산 이미지 + 이 turn 직전의 캔버스 + 후보들.** 이 셋이다.
 
-- 팬텀 슬롯이 생겨 **그림이 전부 한 칸씩 밀리고**
+`$target_group_elements` 의 이미지 요소 줄은 `element 22: kind=image, asset=<image>` 로 **실제 그림
+슬롯**을 연다 — predictor 가 받는 것과 같은 그림이다. judge 가 "이 요소가 빠졌다" 와 "놓이긴 했는데
+너무 작다" 를 구분하려면 원본 자산을 봐야 한다.
+
+프롬프트 안에서 슬롯이 나오는 **순서대로** 그림이 채워진다. 블록 위치를 바꾸면 그림 순서도 따라
+바뀐다(테스트로 확인).
+
+### 여기서 찾은 파이프라인 버그
+
+슬롯은 열려 있었는데 **아무도 자산 그림을 넣어주지 않았다.** `judge_client.choose()` 는
+`이전 캔버스 + 후보` 만 이미지 리스트에 담고 있었다. 그래서 그룹에 이미지 요소가 하나라도 있으면:
+
+- 자산 슬롯이 **이전 캔버스**를 먹고
+- 그 뒤 그림이 전부 한 칸씩 밀리고
 - **마지막 후보는 그림 없이** 판단된다
 
 `qwen3_vl_pixel` 실행 기준 **judge 를 호출한 1,561 turn 중 1,046 turn (67%)** 이 이 상태였다.
-팬텀 슬롯이 33개인 프롬프트도 있었다.
+자산이 33개인 그룹도 있었다.
 
 고친 곳:
 
-- `PIPELINE_NEW/judge_client.py` — `choose()` 에서 `target_lines` 의 `<image>` 를 제거. judge 는
-  렌더된 캔버스를 보므로 원본 asset 그림이 애초에 필요 없다.
-- `JUDGE_DEBUG/cases.py` — `target_lines()` 가 `asset=<image>` 없이 `kind=image` 만 낸다.
-- `JUDGE_DEBUG/judge_debug.py` — 슬롯 수 ≠ 이미지 수면 **예외**. 같은 실수가 조용히 반복되지 않게.
+- `PIPELINE_NEW/judge_client.py` — `choose(..., asset_paths=[...])` 를 받아 자산 그림을 **맨 앞**에
+  넣는다(프롬프트에서 인벤토리가 캔버스·후보보다 먼저 나오므로). 슬롯 수와 이미지 수가 어긋나면
+  요청을 **보내지 않고** `mode="slot_mismatch"` 로 돌려준다.
+- `PIPELINE_NEW/run_pipeline.py` — 그룹의 이미지 요소 자산 경로를 element 순서대로 넘긴다.
+- `JUDGE_DEBUG` — 그림을 위치가 아니라 **키 있는 마커**(`<image:asset:22>`, `<image:cand:0>`)로
+  주소지정하고, 렌더된 텍스트를 훑어 마커 순서대로 이미지를 모은다. 순서를 코드가 가정하지 않으니
+  템플릿을 어떻게 배치해도 어긋나지 않는다. 손으로 쓴 `<image>` 는 **거부**한다.
 
 **기존 judge 결과는 이 상태에서 나온 것이므로**, 새 프롬프트와 비교할 때 `original_choice` 를
-"제대로 된 baseline" 으로 보면 안 된다. 비교하려면 `01_choose.txt` 를 고쳐진 코드로 한 번 돌려
-baseline 을 다시 만드는 편이 맞다.
-
----
+"제대로 된 baseline" 으로 보면 안 된다. `01_choose.txt` 를 고쳐진 코드로 한 번 돌려 baseline 을
+다시 만드는 편이 맞다.
 
 ## 딸려 있는 프롬프트들
 
@@ -164,5 +177,6 @@ baseline 을 다시 만드는 편이 맞다.
 | `01_choose.txt` | 파이프라인 현재 프롬프트. 그림만 보고 고른다 |
 | `02_choose_with_numbers.txt` | `$candidate_elements` 를 추가 — 좌표를 직접 보고 판단 |
 | `03_choose_and_fix.txt` | 고른 뒤 `edits` 로 고칠 수 있다. 최소 수정을 강하게 유도 |
+| `04_choose_with_assets.txt` | 자산을 인벤토리가 아니라 별도 블록으로 크게 보여주고, 잘림·비율 왜곡을 그것과 대조하게 한다 |
 
 새 프롬프트는 `prompts/` 에 파일로 추가하면 CLI 와 브라우저 양쪽에서 바로 잡힌다.

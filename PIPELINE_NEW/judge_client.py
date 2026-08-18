@@ -53,7 +53,8 @@ class JudgeClient:
         return wait_for(f"{self.url}/v1/models", timeout=timeout, label="judge")
 
     def choose(self, turn_plan: dict, canvas_w: int, canvas_h: int, target_lines: str,
-               candidate_paths: list[str], *, previous_canvas: str | None = None):
+               candidate_paths: list[str], *, previous_canvas: str | None = None,
+               asset_paths: list[str] | None = None):
         """(index0, info). `info` carries the prompt, raw reply and how the index was obtained."""
         import json
 
@@ -61,15 +62,17 @@ class JudgeClient:
         if n == 1:
             return 0, {"mode": "single", "prompt": "", "raw": ""}
 
-        # The element inventory marks image assets as `asset=<image>`, which is the SAME token the
-        # image slots use. Left in, each one becomes a slot with no picture behind it and shifts
-        # every real image down by one -- the last candidate then gets no image at all. This hit
-        # 1046 of 1561 judged turns (67%) before it was caught. The judge reads the rendered
-        # canvases, not the raw assets, so the marker simply goes away here.
-        target_lines = target_lines.replace(" asset=<image>", "").replace("<image>", "")
+        # `target_lines` marks each image element as `asset=<image>` -- a real image slot, the same
+        # pictures the predictor is shown. Those come FIRST in the prompt, before the canvas and the
+        # candidates, so their paths have to lead the image list in exactly that order.
+        #
+        # They used to be missing entirely: the slots were there, the pictures were not, so every
+        # image after them shifted up one and the last candidate was judged with no image at all.
+        # That hit 1046 of 1561 judged turns (67%). The count assertion below is what makes the
+        # failure loud instead of silent.
+        images: list[str] = [p for p in (asset_paths or []) if p and os.path.exists(p)]
 
         block_lines = []
-        images: list[str] = []
         if previous_canvas and os.path.exists(previous_canvas):
             block_lines.append("[CANVAS BEFORE THIS TURN]\n<image>\n")
             images.append(previous_canvas)
@@ -86,6 +89,12 @@ class JudgeClient:
             "n_candidates": str(n),
             "max_candidate": str(n - 1),
         })
+
+        # Every `<image>` is filled positionally, so a slot with no picture behind it silently
+        # shifts every later image. Refuse to send a request that cannot line up.
+        if text.count("<image>") != len(images):
+            return 0, {"mode": "slot_mismatch", "prompt": text, "raw": "",
+                       "error": f"{text.count('<image>')} slots vs {len(images)} images"}
 
         # split on the slots so each image becomes its own content part, in order
         parts, chunks = [], text.split("<image>")

@@ -30,6 +30,7 @@ import argparse
 import json
 import os
 import sys
+import re
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -44,6 +45,7 @@ import cases as cases_mod  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPT_DIR = os.path.join(HERE, "prompts")
 DEFAULT_RUN = "/data/jaeho/jaeho/RESULTS/PIPELINE_TEST/qwen3_vl_pixel"
+MARKER = re.compile(r"<image:([^>]+)>")
 
 
 def load_prompt(name: str) -> str:
@@ -61,45 +63,80 @@ def render_template(template: str, values: dict) -> str:
 
 
 def build_prompt(case, template: str, *, with_previous: bool = True) -> tuple[str, list[str]]:
-    """(prompt text, image paths in slot order)."""
-    images: list[str] = []
+    """(prompt text, image paths in the order the text asks for them).
+
+    Each generated block emits a UNIQUE marker (`<image:cand:2>`) rather than a bare `<image>`, and
+    the image list is built by scanning the RENDERED text for those markers in order. That way the
+    order images are sent in is whatever order the template puts the blocks in -- a template that
+    shows the assets before the candidates gets them in that order, and rearranging a template can
+    never silently shift the pictures. The markers are collapsed back to `<image>` at the end.
+    """
+    registry: dict[str, str] = {}
+
     prev_block = ""
     if with_previous and case.previous_canvas:
-        prev_block = "[CANVAS BEFORE THIS TURN]\n<image>\n"
-        images.append(case.previous_canvas)
+        registry["prev"] = case.previous_canvas
+        prev_block = "[CANVAS BEFORE THIS TURN]\n<image:prev>\n"
 
     blocks = []
     for c in case.candidates:
-        blocks.append(f"[CANDIDATE {c.k}]\n<image>\n")
-        images.append(c.png)
+        registry[f"cand:{c.k}"] = c.png
+        blocks.append(f"[CANDIDATE {c.k}]\n<image:cand:{c.k}>\n")
+
+    # The artwork behind each image element. `$target_group_elements` opens a slot per image
+    # element (`asset=<image:asset:N>`), the same pictures the predictor is shown, so the judge can
+    # tell "this element is missing" from "this element is placed but tiny". `$group_assets_block`
+    # is the same set presented as its own labelled block, for prompts that want it called out.
+    assets = case.group_assets()
+    for i, path in assets:
+        registry[f"asset:{i}"] = path
+    assets_block = ""
+    if assets and "$group_assets_block" in template:
+        assets_block = (
+            "[WHAT THE IMAGE ELEMENTS OF THIS GROUP ACTUALLY ARE]\n"
+            "The source artwork for each image element, before placement.\n\n"
+            + "\n".join(f"[ELEMENT {i} ASSET]\n<image:asset:{i}>\n" for i, _ in assets))
 
     text = render_template(template, {
         "canvas_width": case.canvas[0],
         "canvas_height": case.canvas[1],
         "current_group": json.dumps(case.plan, ensure_ascii=False, indent=2),
-        "target_group_elements": case.target_lines(),
+        # both slots would request the same picture twice, so the block wins and the inventory
+        # falls back to naming the element without a slot
+        "target_group_elements": case.target_lines(asset_marker=not assets_block),
         "candidate_block": "\n".join(blocks),
         "candidate_elements": case.candidate_text_block(),
         "accepted_elements": case.accepted_text.strip(),
+        "group_assets_block": assets_block,
         "previous_canvas_block": prev_block,
         "n_candidates": len(case.candidates),
         "max_candidate": len(case.candidates) - 1,
     })
     # a template that never mentions $previous_canvas_block still gets the picture, first
-    if prev_block and "[CANVAS BEFORE THIS TURN]" not in text:
+    if prev_block and "<image:prev>" not in text:
         text = prev_block + "\n" + text
 
-    # Every `<image>` is filled positionally, so a stray one silently shifts every picture down by
-    # one and leaves the last candidate blank. That is exactly what `asset=<image>` in the element
-    # inventory used to do to the pipeline's judge, on 67% of its turns. Fail loudly instead.
-    slots = text.count("<image>")
-    if slots != len(images):
+    # A bare `<image>` would be filled positionally and shift everything after it -- exactly what
+    # `asset=<image>` in the element inventory did to the pipeline's judge, on 67% of its turns.
+    if "<image>" in text:
         raise ValueError(
-            f"{case.label}: prompt has {slots} <image> slots but {len(images)} images. "
-            f"A slot with no picture shifts every later image. Check the template for a literal "
-            f"'<image>' outside $candidate_block / $previous_canvas_block."
+            f"{case.label}: the prompt contains a literal '<image>'. Images are addressed by "
+            f"marker here; use $candidate_block / $previous_canvas_block / $group_assets_block "
+            f"instead of writing the token yourself."
         )
-    return text, images
+
+    images, out = [], []
+    pos = 0
+    for m in MARKER.finditer(text):
+        key = m.group(1)
+        if key not in registry:
+            raise ValueError(f"{case.label}: unknown image marker {m.group(0)}")
+        images.append(registry[key])
+        out.append(text[pos:m.start()])
+        out.append("<image>")
+        pos = m.end()
+    out.append(text[pos:])
+    return "".join(out), images
 
 
 def run_case(case, template, backend, out_dir, *, order_mode=None, do_render=True) -> dict:

@@ -55,19 +55,22 @@ class Case:
     def label(self) -> str:
         return f"{self.dirname}/{self.turn}"
 
-    def target_lines(self) -> str:
-        """`element 16: kind=text, text="..."` for this group.
+    def target_lines(self, *, asset_marker: bool = True) -> str:
+        """`element 16: kind=text, text="..."` / `element 22: kind=image, asset=<image:asset:22>`.
 
-        Deliberately WITHOUT the predictor's `asset=<image>` marker. `<image>` is how the judge
-        prompt marks a real picture slot, so leaving it here turns every image element into a slot
-        with nothing behind it and shifts every candidate picture down by one. The judge reads the
-        rendered canvases, so it never needed the raw asset anyway.
+        The image elements carry a real picture slot, exactly as the predictor's inventory does --
+        the judge should see what each element actually is, not just where it landed. The marker is
+        keyed so `build_prompt` can resolve it in text order; pass `asset_marker=False` for a
+        text-only inventory.
         """
         out = []
         for i in self.target_ids:
             t = self.render_text[i] if i < len(self.render_text) else ""
             if t == "":
-                out.append(f"element {i}: kind=image")
+                if asset_marker and i in dict(self.group_assets()):
+                    out.append(f"element {i}: kind=image, asset=<image:asset:{i}>")
+                else:
+                    out.append(f"element {i}: kind=image")
             else:
                 out.append(f"element {i}: kind=text, text={json.dumps(t, ensure_ascii=False)}")
         return "\n".join(out)
@@ -75,6 +78,29 @@ class Case:
     def candidate_text_block(self) -> str:
         """The candidates' element JSON, labelled -- for prompts that judge the numbers too."""
         return "\n\n".join(f"[CANDIDATE {c.k} ELEMENTS]\n{c.text.strip()}" for c in self.candidates)
+
+    def group_assets(self) -> list[tuple[int, str]]:
+        """(element index, asset png) for the image elements of this group.
+
+        These are the very pictures the predictor was shown for `asset=<image>`. The judge is not
+        given them by the pipeline -- see `assets_block`.
+        """
+        paths = self.meta.get("asset_paths") or []
+        out = []
+        for i in self.target_ids:
+            t = self.render_text[i] if i < len(self.render_text) else ""
+            if t == "" and i < len(paths) and paths[i] and os.path.exists(paths[i]):
+                out.append((i, paths[i]))
+        return out
+
+    def assets_block(self) -> str:
+        """`[ELEMENT k ASSET]` + an <image> per image element, or "" when the group has none."""
+        assets = self.group_assets()
+        if not assets:
+            return ""
+        head = ("[WHAT THE IMAGE ELEMENTS OF THIS GROUP ACTUALLY ARE]\n"
+                "The source artwork for each image element, before placement.\n\n")
+        return head + "\n".join(f"[ELEMENT {i} ASSET]\n<image>\n" for i, _ in assets)
 
 
 def _turn_dirs(design_dir: str) -> list[str]:
