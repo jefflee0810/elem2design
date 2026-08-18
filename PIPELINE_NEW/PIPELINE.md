@@ -115,6 +115,8 @@ Qwen-VL-Series-Finetune 클론이 서로 달라서, **둘 다 최상위 `dataset
 | `--predictor-temperature` / `--predictor-top-p` | 1.0 / 0.95 | 후보 다양성 |
 | `--planner-retries` | 2 | plan 파싱 실패 시 재시도(2회차부터 temperature 0.7) |
 | `--fill-missing` | center | 아무 후보도 배치 못 한 요소를 중앙에 합성 |
+| `--fix-wrap` | off | `widen` 이면 폭이 좁아 wrap 이 망가뜨리는 텍스트 박스를 넓힌다 (아래) |
+| `--wrap-threshold` | 1.15 | 그 판정 임계값. GT 는 1.0 을 안 넘는다 |
 | `--resume` | off | `final.png` 있는 디자인 건너뜀 |
 | `--intention-map` | — | `{design_id: intention}` json 으로 덮어쓰기 |
 
@@ -150,6 +152,69 @@ argv 를 훑어 opencole 이 로드되기 전에 적용한다(`_renderer_overrid
 않아 폰트 5종이 Montserrat 로 폴백된다) 어떤 프로파일을 source 했는지에 결과가 좌우되면 안 된다.
 그래서 `common/renderer_env.py` 가 opencole import 전에 값을 **덮어쓴다**. 실제 적용값은 시작 시
 `[renderer] {...}` 로 찍히고 `run_config.json` 의 `renderer` 에도 남는다.
+
+### `--fix-wrap` — 폭이 좁아 wrap 이 텍스트를 망가뜨리는 요소 넓히기
+
+렌더러는 텍스트를 예측된 박스 **폭**에 맞춰 줄바꿈한다. 폭이 텍스트보다 좁으면 원래 없던 줄이
+생기고, 그 요소는 예측된 박스보다 1.5~2배 높게 그려진다.
+
+판단은 **두 단계**다.
+
+1. **wrap 이 줄 수를 바꿨나** — 정확히 계산된다. 텍스트는 predictor 의 **입력**이므로(프롬프트에
+   `text="WE DON'T HAVE\nANOTHER PLANET"` 이 그대로 들어간다) 예측된 폭으로 다시 줄바꿈해 세면
+   된다. 휴리스틱 아님.
+2. **그 줄이 의도된 것인가** — 1번으로는 알 수 없고, 이게 중요하다. 한 줄짜리를 세 줄로 흘리려는
+   것은 **올바른** wrap 이다. 예측된 height 가 이걸 가른다:
+
+   ```
+   ratio = (예측 폭으로 wrap 했을 때의 잉크 높이) / (예측 height)
+   ```
+
+   흘릴 생각이었다면 그만큼 높은 박스를 예측했을 테고(ratio ≤ 1), 한 줄로 생각했다면 짧은 박스라
+   넘친다.
+
+**임계값은 GT 로 캘리브레이션했다.** `predictor_train_IG_order_pixel_sorted_h.json` 은 모든 height 가
+wrap 후 잉크를 덮도록 만들어졌으므로, 그 ratio 분포가 "정상"의 정의다. 텍스트 요소 1,501개 실측:
+
+| min | p50 | p90 | p99 | max |
+|---|---|---|---|---|
+| 0.533 | 0.946 | 0.987 | 0.995 | **0.998** |
+
+`height = ceil(잉크) + 2` 라 **1.0 을 구조적으로 못 넘는다.** 그래서 추론에서 ratio > 1.0 은 그 자체로
+학습 분포 밖이고, 기본 임계값 **1.15** 는 예측 노이즈만큼의 여유다(정상 요소는 실측 ~1.06 까지,
+망가진 것은 1.5~2). GT 에서도 1.8% 는 wrap 이 줄을 바꾸는데 그 height 들은 이미 그걸 덮고 있다 —
+2번 질문이 필요한 이유다.
+
+```bash
+python PIPELINE_NEW/run_pipeline.py ... --fix-wrap widen            # 기본은 off
+python PIPELINE_NEW/run_pipeline.py ... --fix-wrap widen --wrap-threshold 1.15
+```
+
+**폭만 넓힌다. wrap 은 켜둔 채다.** 넓히면 텍스트가 (넓어진) 박스 **안**에 들어간다 — 박스 밖으로
+넘치게 두는 것이 아니다. wrap 을 끄는 선택지는 넣지 않았다: opencole 은 clip 을 하지 않으므로
+텍스트가 박스를 넘어 삐져나간다.
+
+- 후보를 **렌더하기 전**에 적용되므로 judge 는 교정된 그림을 비교한다
+- 넓히기만 하고 좁히거나 옮기지 않으며, 캔버스를 넘으면 거기서 멈추고 기록한다
+- 바뀐 내용은 `turn_NN/wrap_fix.json` 에 남는다. `cand_*.txt` 는 **모델 원문**이라 위젠 전 값이고,
+  위젠된 값은 렌더와 `accepted.txt` 에 있다
+
+실측 (test 12개 디자인, 같은 체크포인트로 on/off 각각 실행):
+
+| | `--fix-wrap off` | `--fix-wrap widen` |
+|---|---|---|
+| 텍스트 요소 | 41 | 41 |
+| wrap 이 줄을 바꾼 요소 | 5 (12%) | **0** |
+| 폭이 좁아 flag | 4 | **0** |
+| 의도된 wrap 이라 그대로 둠 | 1 | — |
+| 박스가 캔버스를 넘음 | 1 | **0** |
+
+넓힌 9개 전부 `wrap True→False`, ratio 도 전부 1.0 아래(GT 분포 안)로 들어왔다. 폭 증가는
++5~30% 수준이다. 그대로 둔 1건은 `'1st DAY OF WINTER'` (ratio 1.028) — height 가 이미 두 줄을
+감안하고 있어 건드리지 않았다.
+
+이미 끝난 실행을 점검만 하려면 `PIPELINE_NEW/wrap_check.py --run <out-dir>` 를 쓴다(렌더는 건드리지
+않는다).
 
 ### `--order-mode` — z 순서를 어떻게 읽을 것인가
 
