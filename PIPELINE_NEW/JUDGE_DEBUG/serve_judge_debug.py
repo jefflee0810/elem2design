@@ -114,17 +114,22 @@ def esc(x):
 
 
 class State:
-    def __init__(self, run, out, openai_key=None):
+    def __init__(self, run, out, openai_key=None, limit=0):
         self.run = run
         self.out = out
         # falls back to OPENAI_API_KEY inside the backend when this is None
         self.openai_key = openai_key
+        self.limit = limit                  # 0 = every judged turn in the run
         self.case_list = []
+        self.n_designs = 0
         self.reload_cases()
 
     def reload_cases(self):
-        self.case_list = [(c.dirname, c.turn, len(c.candidates), c.original_choice)
-                          for c in cases_mod.iter_cases(self.run, limit=400)]
+        # Every judged turn, listed cheaply -- see cases.list_cases for why not iter_cases.
+        self.case_list = cases_mod.list_cases(self.run)
+        if self.limit:
+            self.case_list = self.case_list[: self.limit]
+        self.n_designs = len({d for d, _t, _n, _c in self.case_list})
 
 
 def prompt_files():
@@ -143,6 +148,8 @@ def page(state: State, sel_case: str | None) -> bytes:
 <div class='wrap'>
   <div class='pane left'>
     <h1>judge prompt lab <span class='muted'>{esc(os.path.basename(state.run))}</span></h1>
+    <p class='muted' style='font-size:11px;margin:0 0 6px'>{len(state.case_list)} cases from
+      {state.n_designs} designs{" · capped by --limit" if state.limit else ""}</p>
     <label>case</label>
     <select id='case' style='width:100%'>{opts}</select>
     <label>prompt file</label>
@@ -320,13 +327,16 @@ def main():
     ap.add_argument("--port", type=int, default=8620)
     ap.add_argument("--openai-key", default=None,
                     help="for the openai backend; defaults to $OPENAI_API_KEY")
+    ap.add_argument("--limit", type=int, default=0,
+                    help="cases to list; 0 (default) means every one in the run")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    state = State(a.run, a.out, openai_key=a.openai_key)
+    state = State(a.run, a.out, openai_key=a.openai_key, limit=a.limit)
     have_key = bool(a.openai_key or os.environ.get("OPENAI_API_KEY"))
     key_note = ("key present" if have_key
                 else "NO KEY -- export OPENAI_API_KEY or pass --openai-key to use it")
-    print(f"[judge-lab] {len(state.case_list)} cases from {a.run}")
+    print(f"[judge-lab] {len(state.case_list)} cases from {state.n_designs} designs "
+          f"in {a.run}")
     print(f"[judge-lab] openai backend: {key_note}")
     print(f"[judge-lab] http://{a.host}:{a.port}/   (results -> {a.out})")
     ThreadingHTTPServer((a.host, a.port), make_handler(state)).serve_forever()

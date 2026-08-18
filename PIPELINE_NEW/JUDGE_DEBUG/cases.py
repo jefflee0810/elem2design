@@ -188,6 +188,31 @@ def design_dirs(run: str) -> list[str]:
     return sorted(out, key=key)
 
 
+def list_cases(run: str) -> list[tuple[str, str, int, object]]:
+    """(dirname, turn, n_candidates, run's choice) for every judged turn -- cheaply.
+
+    `iter_cases` builds a full Case, which opens meta.json, planner_plan.json, cand_meta.json and
+    every cand_*.txt. That is ~10 files per turn and a run has ~1600 turns, so using it just to
+    fill a dropdown made the browser take minutes to start. This reads one small json per turn and
+    counts pngs by name.
+    """
+    out = []
+    for dirname in design_dirs(run):
+        ddir = os.path.join(run, dirname)
+        for turn in _turn_dirs(ddir):
+            tdir = os.path.join(ddir, turn)
+            try:
+                names = os.listdir(tdir)
+            except OSError:
+                continue
+            n = sum(1 for f in names if f.startswith("cand_") and f.endswith(".png"))
+            if n < 2:
+                continue
+            judge = _load(os.path.join(tdir, "judge.json"), {}) or {}
+            out.append((dirname, turn, n, judge.get("chosen")))
+    return out
+
+
 def iter_cases(run: str, *, designs: list[str] | None = None, limit: int = 0,
                min_candidates: int = 2, only_distinct: bool = True):
     """Cases worth judging: at least `min_candidates`, and by default not all-identical.
