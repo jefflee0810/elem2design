@@ -1,0 +1,168 @@
+# JUDGE_DEBUG — judge 프롬프트만 따로 실험하기
+
+이미 끝난 파이프라인 실행 결과에서 **judge 가 판단해야 했던 순간들**을 그대로 꺼내와, 프롬프트만
+바꿔가며 다시 물어보는 도구다. planner 도 predictor 도 다시 돌리지 않는다 — 프롬프트 한 번 고치는
+비용이 **API 호출 1회**다.
+
+```
+JUDGE_DEBUG/
+  cases.py               실행 결과 → (디자인, turn) 케이스 로딩
+  backends.py            vLLM / OpenAI 를 같은 인터페이스로
+  actions.py             응답 파싱 · 수정 적용 · 재렌더
+  judge_debug.py         CLI: 프롬프트 하나를 N 케이스에 돌리고 요약
+  serve_judge_debug.py   브라우저: 프롬프트 고치고 → Run → 그림 확인
+  prompts/*.txt          프롬프트들 (여기에 계속 추가하면 된다)
+```
+
+---
+
+## 바로 써보기
+
+### 1. 브라우저에서 한 케이스씩 (프롬프트 만들 때)
+
+```bash
+bash PIPELINE_NEW/servers/run_judge.sh --gpus 2 --port 18011     # 판사 모델
+source setup_env.sh
+python PIPELINE_NEW/JUDGE_DEBUG/serve_judge_debug.py --port 8620
+```
+
+왼쪽에 프롬프트가 편집 가능한 상태로 열린다. 케이스를 고르고 **Run** 을 누르면 오른쪽에 후보들과
+judge 의 답, 그리고 judge 가 뭔가를 고쳤으면 **고치기 전/후 렌더가 나란히** 나온다.
+**Save + Run** 은 지금 프롬프트를 `prompts/` 에 덮어쓴 뒤 실행한다.
+
+### 2. CLI 로 여러 케이스 (프롬프트 비교할 때)
+
+```bash
+python PIPELINE_NEW/JUDGE_DEBUG/judge_debug.py --prompt 01_choose.txt --limit 30
+python PIPELINE_NEW/JUDGE_DEBUG/judge_debug.py --prompt 03_choose_and_fix.txt --limit 30
+```
+
+같은 케이스를 GPT 로:
+
+```bash
+export OPENAI_API_KEY=...
+python PIPELINE_NEW/JUDGE_DEBUG/judge_debug.py --prompt 03_choose_and_fix.txt \
+    --backend openai --model gpt-5 --limit 30
+```
+
+결과는 `JUDGE_DEBUG/OUT/<프롬프트이름>__<백엔드>/` 에 케이스별로 쌓이고, `summary.jsonl` 하나로
+요약된다. 프롬프트 두 개 비교는 요약 파일 두 개의 diff 다.
+
+---
+
+## 케이스란
+
+한 turn 에서 judge 가 봤어야 할 전부:
+
+| | |
+|---|---|
+| `plan` | planner 의 `turn_plan` (role, elements, rationale, layout_instruction) |
+| `previous_canvas` | 이 turn 직전의 캔버스 |
+| `candidates` | 후보 렌더 PNG **와** 그걸 만든 element JSON |
+| `accepted_text` | 원래 실행이 이 turn 에 확정한 것 |
+| `original_choice` | 원래 judge 가 고른 번호 — 비교 기준 |
+
+기본적으로 **후보가 2개 이상이고 서로 다른** turn 만 준다. 후보가 바이트 단위로 같은 turn(배경 하나
+놓는 첫 턴 등)은 프롬프트를 어떻게 바꿔도 알려주는 게 없다. `--all-turns` 로 포함시킬 수 있다.
+
+---
+
+## 프롬프트에서 쓸 수 있는 슬롯
+
+| 슬롯 | 내용 |
+|---|---|
+| `$canvas_width` `$canvas_height` | 캔버스 크기 (px) |
+| `$current_group` | `turn_plan` 을 pretty-print 한 JSON |
+| `$target_group_elements` | `element 16: kind=text, text="..."` 목록 |
+| `$candidate_block` | `[CANDIDATE k]` + 후보마다 `<image>` |
+| `$candidate_elements` | 후보별 raw element JSON (숫자까지 보게 할 때) |
+| `$accepted_elements` | 원래 실행이 확정한 element JSON |
+| `$previous_canvas_block` | `[CANVAS BEFORE THIS TURN]` + `<image>` (turn 0 이면 빈 문자열) |
+| `$n_candidates` `$max_candidate` | N, N-1 |
+
+`<image>` 는 **순서대로** 실제 그림으로 치환된다.
+
+> **`<image>` 를 직접 쓰지 말 것.** 슬롯이 하나 늘어나면 그 뒤 그림이 전부 한 칸씩 밀리고 마지막
+> 후보는 그림 없이 간다. `build_prompt` 가 슬롯 수와 이미지 수를 대조해서 어긋나면 예외를 던진다 —
+> 아래 「이걸 만들다 찾은 버그」 참고.
+
+---
+
+## judge 가 돌려줄 수 있는 것
+
+프롬프트를 바꾸는 것만으로 세 단계까지 갈 수 있다. 파싱·적용은 `actions.py` 가 다 처리한다.
+
+```jsonc
+{"choice": 0, "reason": "..."}                          // 고르기만 (파이프라인과 동일)
+{"choice": 0, "reason": "...", "edits": [...]}          // 고른 뒤 숫자를 고침
+{"choice": 0, "reason": "...", "plan": {...}}           // 고른 뒤 plan 을 고쳐 씀
+```
+
+**`edits` 는 부분 수정이다.** `index` 와 바꿀 필드만 주면 나머지 필드는 그대로 유지된다. 이게
+중요한 이유: judge 에게 element 를 통째로 다시 쓰게 하면 `font`/`color`/`order` 를 빠뜨리기 쉽고,
+속성이 빠진 텍스트 요소는 렌더러 스키마가 **조용히 버린다**.
+
+안전장치:
+
+- 수정 가능한 필드만 받는다 (`left top width height font_size angle text_align letter_spacing
+  line_height capitalize font color order`) — `text` 나 element 추가/삭제는 불가
+- 그 후보에 없는 `index` 는 건너뛰고 로그에 남긴다
+- 무엇이 무엇으로 바뀌었는지 `decision.json` 의 `edits_applied` 에 전부 기록된다
+
+수정이 적용되면 **그 turn 만 다시 렌더한다.** 이전 turn 들은 원래 실행의 `accepted.txt` 를 그대로
+재생하므로, 원본 그림과 달라지는 부분은 이 turn 뿐이다. (검증: 수정 없이 재렌더하면 원본
+`cand_0.png` 와 **픽셀 단위로 일치**한다.)
+
+`plan` 패치는 지금은 기록만 한다 — plan 을 바꾸면 predictor 를 다시 돌려야 해서, 어디까지 갈지
+정하신 뒤에 연결하는 게 맞다.
+
+---
+
+## 백엔드
+
+| | vLLM | OpenAI |
+|---|---|---|
+| 인증 | 없음 | `OPENAI_API_KEY` 또는 `--openai-key` |
+| thinking | `enable_thinking=False` 를 붙인다 — Qwen3.5 는 안 그러면 `<think>` 안에서 토큰을 다 쓰고 빈 문자열을 돌려준다 | 해당 없음 (이 키를 보내면 400) |
+| 토큰 한도 | `max_tokens` | `max_completion_tokens` (신형 모델은 옛 이름을 거부) |
+
+둘 다 stdlib `urllib` 로만 부른다. 프롬프트 하나 해보자고 `openai` 패키지를 `e2d` 에 깔 이유가 없다.
+요청이 실패해도 예외를 던지지 않고 `error` 를 담아 돌려준다 — 30 케이스 중 하나가 타임아웃 났다고
+전체가 죽으면 안 된다.
+
+---
+
+## 이걸 만들다 찾은 버그 (파이프라인 쪽)
+
+`$target_group_elements` 의 이미지 요소 줄이 `element 22: kind=image, asset=<image>` 인데, 이
+`<image>` 가 **judge 프롬프트의 그림 슬롯과 같은 토큰**이다. 그래서 그룹에 이미지 요소가 하나라도
+있으면:
+
+- 팬텀 슬롯이 생겨 **그림이 전부 한 칸씩 밀리고**
+- **마지막 후보는 그림 없이** 판단된다
+
+`qwen3_vl_pixel` 실행 기준 **judge 를 호출한 1,561 turn 중 1,046 turn (67%)** 이 이 상태였다.
+팬텀 슬롯이 33개인 프롬프트도 있었다.
+
+고친 곳:
+
+- `PIPELINE_NEW/judge_client.py` — `choose()` 에서 `target_lines` 의 `<image>` 를 제거. judge 는
+  렌더된 캔버스를 보므로 원본 asset 그림이 애초에 필요 없다.
+- `JUDGE_DEBUG/cases.py` — `target_lines()` 가 `asset=<image>` 없이 `kind=image` 만 낸다.
+- `JUDGE_DEBUG/judge_debug.py` — 슬롯 수 ≠ 이미지 수면 **예외**. 같은 실수가 조용히 반복되지 않게.
+
+**기존 judge 결과는 이 상태에서 나온 것이므로**, 새 프롬프트와 비교할 때 `original_choice` 를
+"제대로 된 baseline" 으로 보면 안 된다. 비교하려면 `01_choose.txt` 를 고쳐진 코드로 한 번 돌려
+baseline 을 다시 만드는 편이 맞다.
+
+---
+
+## 딸려 있는 프롬프트들
+
+| 파일 | 무엇이 다른가 |
+|---|---|
+| `01_choose.txt` | 파이프라인 현재 프롬프트. 그림만 보고 고른다 |
+| `02_choose_with_numbers.txt` | `$candidate_elements` 를 추가 — 좌표를 직접 보고 판단 |
+| `03_choose_and_fix.txt` | 고른 뒤 `edits` 로 고칠 수 있다. 최소 수정을 강하게 유도 |
+
+새 프롬프트는 `prompts/` 에 파일로 추가하면 CLI 와 브라우저 양쪽에서 바로 잡힌다.

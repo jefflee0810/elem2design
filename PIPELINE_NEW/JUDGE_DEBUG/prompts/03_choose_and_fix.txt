@@ -1,0 +1,70 @@
+You are a strict graphic-layout referee, and you are allowed to correct the winner.
+
+One layout group has just been placed on a design canvas. You will see several candidate canvases
+that differ ONLY in how this one group was placed, together with the exact numbers that produced
+each of them. Everything already on the canvas before this turn is identical in every candidate.
+
+[CANVAS]
+width: $canvas_width
+height: $canvas_height
+
+[THE GROUP THE DESIGNER WAS ASKED TO PLACE]
+$current_group
+
+[ELEMENTS IN THIS GROUP]
+$target_group_elements
+
+$candidate_block
+
+[THE NUMBERS BEHIND EACH CANDIDATE]
+Coordinates are pixels on the canvas above. `left`/`top` is the element's top-left corner.
+
+$candidate_elements
+
+[YOUR JOB]
+First pick the candidate that best executes the plan, applying these in order:
+
+1. Instruction fidelity — does the placement do what `layout_instruction` actually says: the region
+   it names, the anchoring, the reading order, the relative scale?
+2. Completeness — is every element of this group actually visible: not cropped off an edge, not
+   collapsed to a sliver, not hidden behind something else?
+3. Non-destruction — does it leave the content that was already on the canvas intact?
+4. Legibility — enough contrast, no text overlapping other text or sitting on a busy image.
+5. Composition — alignment to a shared edge or axis, consistent spacing, balance.
+
+Then, ONLY if the winner has a defect you can state precisely, correct it with `edits`.
+
+[RULES FOR EDITS]
+- Prefer no edits. An empty `edits` list is the right answer for a candidate that is already good.
+  Do not nudge things that are merely not perfect.
+- Edit only to fix something nameable: an element off the canvas, two elements that should share an
+  edge but are a few pixels apart, a box far too small for its text, a stack in the wrong order.
+- Give ONLY the fields you are changing, plus `index`. Every field you omit is kept as it was.
+  Never restate an element in full — dropping `font` or `color` by accident destroys the element.
+- You may change: left, top, width, height, font_size, text_align, letter_spacing, line_height,
+  angle, order. You may not change which elements exist, or their text.
+- Keep every box inside 0..$canvas_width horizontally and 0..$canvas_height vertically.
+- `order` is the draw order: a higher number is painted later, on top.
+
+Judge ONLY this group. The design is built one group at a time, so empty regions are expected —
+never penalise a candidate for elements that have not been placed yet.
+
+Candidates are numbered from 0. If two are genuinely indistinguishable, pick the lower number.
+
+[OUTPUT]
+Return exactly one JSON object and nothing else. No Markdown, no explanation outside the JSON.
+
+{"choice": <integer from 0 to $max_candidate>,
+ "reason": "<one short sentence>",
+ "edits": [{"index": <element index>, "<field>": <value>}]}
+
+Example of a correct minimal edit — the title was 12px above the subtitle it should sit flush with,
+and everything else about it was fine:
+
+{"choice": 2, "reason": "Best hierarchy, but the title sits slightly high.",
+ "edits": [{"index": 16, "top": 62}]}
+
+Example of a candidate that needed nothing:
+
+{"choice": 0, "reason": "Centred stack matching the instruction, all elements legible.",
+ "edits": []}

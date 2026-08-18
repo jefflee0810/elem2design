@@ -61,6 +61,13 @@ class JudgeClient:
         if n == 1:
             return 0, {"mode": "single", "prompt": "", "raw": ""}
 
+        # The element inventory marks image assets as `asset=<image>`, which is the SAME token the
+        # image slots use. Left in, each one becomes a slot with no picture behind it and shifts
+        # every real image down by one -- the last candidate then gets no image at all. This hit
+        # 1046 of 1561 judged turns (67%) before it was caught. The judge reads the rendered
+        # canvases, not the raw assets, so the marker simply goes away here.
+        target_lines = target_lines.replace(" asset=<image>", "").replace("<image>", "")
+
         block_lines = []
         images: list[str] = []
         if previous_canvas and os.path.exists(previous_canvas):

@@ -1,0 +1,309 @@
+"""Edit a judge prompt in the browser, run it on one case, see the answer and the render.
+
+    python JUDGE_DEBUG/serve_judge_debug.py --port 8620
+
+Left: the prompt, editable, with a Save button that writes it back to JUDGE_DEBUG/prompts.
+Right: the candidates for the selected case, the judge's reply, and -- if it edited anything --
+the re-render beside the candidate it started from.
+
+The point is the loop: change a sentence, hit Run, look at the picture. Nothing is regenerated
+except the one API call, so a turn takes as long as the model does and nothing else.
+
+Batch comparisons belong in judge_debug.py; this is for the case-by-case iteration that comes
+before deciding what to measure.
+"""
+from __future__ import annotations
+
+import argparse
+import html
+import io
+import json
+import os
+import sys
+import threading
+import traceback
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from common import renderer_env  # noqa: E402,F401  -- pin flags before opencole is imported
+
+import actions  # noqa: E402
+import backends  # noqa: E402
+import cases as cases_mod  # noqa: E402
+import judge_debug  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROMPT_DIR = os.path.join(HERE, "prompts")
+LOCK = threading.Lock()
+
+CSS = """
+*{box-sizing:border-box}
+body{background:#141416;color:#ddd;font:13px/1.55 -apple-system,system-ui,sans-serif;margin:0}
+a{color:#6cf;text-decoration:none} a:hover{text-decoration:underline}
+.wrap{display:grid;grid-template-columns:minmax(420px,42%) 1fr;gap:0;height:100vh}
+.pane{overflow:auto;padding:14px}
+.left{border-right:1px solid #2a2a30;background:#171719}
+h1{font-size:15px;margin:0 0 10px;color:#fff}
+h2{font-size:13px;margin:16px 0 6px;color:#fff}
+label{display:block;font-size:11px;color:#999;margin:8px 0 3px}
+select,input,textarea,button{background:#232329;color:#ddd;border:1px solid #3a3a42;
+  border-radius:4px;padding:6px 8px;font:inherit}
+textarea{width:100%;height:52vh;font:11px/1.5 ui-monospace,Menlo,monospace;resize:vertical}
+button{cursor:pointer;background:#2a4;border-color:#2a4;color:#04210c;font-weight:600}
+button.alt{background:#2a2a33;border-color:#3a3a42;color:#ddd;font-weight:400}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.grid{display:flex;gap:10px;flex-wrap:wrap}
+.cand{background:#1e1e22;border-radius:6px;padding:8px;width:240px}
+.cand img{width:100%;background:#fff;border-radius:3px}
+.chosen{outline:3px solid #2d7}
+.muted{color:#999} .bad{color:#f66} .ok{color:#7d7}
+pre{background:#232329;padding:8px;border-radius:4px;overflow-x:auto;font-size:11px;
+  white-space:pre-wrap;word-break:break-word;margin:6px 0}
+.big{display:flex;gap:14px;flex-wrap:wrap;margin:8px 0}
+.big figure{margin:0} .big img{max-width:38vw;max-height:60vh;background:#fff;border-radius:4px}
+figcaption{font-size:11px;color:#999;margin-top:3px}
+table{border-collapse:collapse;margin:6px 0} td,th{border:1px solid #333;padding:3px 7px;font-size:12px}
+.spin{display:none} .busy .spin{display:inline}
+"""
+
+JS = """
+async function run(save) {
+  const body = new URLSearchParams({
+    run: RUN, dirname: sel('case').value.split('|')[0], turn: sel('case').value.split('|')[1],
+    prompt: document.getElementById('prompt').value,
+    prompt_name: sel('prompt_name').value,
+    backend: sel('backend').value, model: document.getElementById('model').value,
+    vllm_url: document.getElementById('vllm_url').value,
+    temperature: document.getElementById('temperature').value,
+    max_tokens: document.getElementById('max_tokens').value,
+    save: save ? '1' : '',
+  });
+  document.body.classList.add('busy');
+  document.getElementById('result').innerHTML = '<p class="muted">running…</p>';
+  try {
+    const r = await fetch('/run', {method: 'POST', body});
+    document.getElementById('result').innerHTML = await r.text();
+  } catch (e) {
+    document.getElementById('result').innerHTML = '<p class="bad">' + e + '</p>';
+  }
+  document.body.classList.remove('busy');
+}
+function sel(id) { return document.getElementById(id); }
+async function loadPrompt() {
+  const r = await fetch('/prompt?name=' + encodeURIComponent(sel('prompt_name').value));
+  document.getElementById('prompt').value = await r.text();
+}
+"""
+
+
+def esc(x):
+    return html.escape(str(x))
+
+
+class State:
+    def __init__(self, run, out):
+        self.run = run
+        self.out = out
+        self.case_list = []
+        self.reload_cases()
+
+    def reload_cases(self):
+        self.case_list = [(c.dirname, c.turn, len(c.candidates), c.original_choice)
+                          for c in cases_mod.iter_cases(self.run, limit=400)]
+
+
+def prompt_files():
+    return sorted(f for f in os.listdir(PROMPT_DIR) if f.endswith(".txt"))
+
+
+def page(state: State, sel_case: str | None) -> bytes:
+    opts = "".join(
+        f"<option value='{esc(d)}|{esc(t)}'{' selected' if f'{d}|{t}' == sel_case else ''}>"
+        f"{esc(d)} / {esc(t)}  ({n} cand, run chose {c})</option>"
+        for d, t, n, c in state.case_list)
+    popts = "".join(f"<option>{esc(p)}</option>" for p in prompt_files())
+    first = prompt_files()[0] if prompt_files() else ""
+    text = open(os.path.join(PROMPT_DIR, first), encoding="utf-8").read() if first else ""
+    body = f"""
+<div class='wrap'>
+  <div class='pane left'>
+    <h1>judge prompt lab <span class='muted'>{esc(os.path.basename(state.run))}</span></h1>
+    <label>case</label>
+    <select id='case' style='width:100%'>{opts}</select>
+    <label>prompt file</label>
+    <div class='row'>
+      <select id='prompt_name' onchange='loadPrompt()' style='flex:1'>{popts}</select>
+      <button class='alt' onclick='loadPrompt()'>reload</button>
+    </div>
+    <textarea id='prompt' spellcheck='false'>{esc(text)}</textarea>
+    <div class='row'>
+      <select id='backend'><option value='vllm'>vllm</option><option value='openai'>openai</option></select>
+      <input id='model' placeholder='model (blank = served)' style='flex:1'>
+      <input id='temperature' value='0.0' size='4' title='temperature'>
+      <input id='max_tokens' value='1024' size='6' title='max tokens'>
+    </div>
+    <div class='row'>
+      <input id='vllm_url' value='http://127.0.0.1:18011' style='flex:1'>
+      <button onclick='run(false)'>Run <span class='spin'>…</span></button>
+      <button class='alt' onclick='run(true)'>Save + Run</button>
+    </div>
+    <p class='muted' style='font-size:11px'>slots: $canvas_width $canvas_height $current_group
+      $target_group_elements $candidate_block $candidate_elements $accepted_elements
+      $previous_canvas_block $n_candidates $max_candidate</p>
+  </div>
+  <div class='pane'><div id='result'><p class='muted'>pick a case and hit Run.</p></div></div>
+</div>
+<script>const RUN = {json.dumps(state.run)};{JS}</script>"""
+    return (f"<!doctype html><meta charset='utf-8'><title>judge prompt lab</title>"
+            f"<style>{CSS}</style>{body}").encode("utf-8")
+
+
+def result_html(case, row, decision, prompt_text, edited_png, base_png) -> str:
+    cands = "".join(
+        f"<div class='cand{' chosen' if c.k == row['choice'] else ''}'>"
+        f"<div>cand {c.k}{' <span class=ok>← judge</span>' if c.k == row['choice'] else ''}"
+        f"{' <span class=muted>(run)</span>' if c.k == case.original_choice else ''}</div>"
+        f"<img src='/img?p={urllib.parse.quote(c.png)}'>"
+        f"<pre>{esc(c.text[:280])}</pre></div>"
+        for c in case.candidates)
+
+    edits = ""
+    if decision["edits"]:
+        rows = "".join(
+            f"<tr><td>{esc(a.get('index'))}</td><td>{esc(a.get('skipped') or '')}</td>"
+            f"<td>{esc(json.dumps(a.get('changed') or {}, ensure_ascii=False))}</td></tr>"
+            for a in row["edits_applied"])
+        edits = (f"<h2>edits</h2><table><tr><th>index</th><th>skipped</th><th>changed</th></tr>"
+                 f"{rows}</table>")
+
+    compare = ""
+    if edited_png:
+        compare = ("<h2>before / after the edit</h2><div class='big'>"
+                   f"<figure><img src='/img?p={urllib.parse.quote(base_png)}'>"
+                   f"<figcaption>candidate {row['choice']} as predicted</figcaption></figure>"
+                   f"<figure><img src='/img?p={urllib.parse.quote(edited_png)}'>"
+                   f"<figcaption>after the judge's edits</figcaption></figure></div>")
+
+    plan_patch = (f"<h2>plan patch</h2><pre>{esc(json.dumps(row['plan_patch'], ensure_ascii=False, indent=2))}</pre>"
+                  if row["plan_patch"] else "")
+    err = f"<p class='bad'>request failed: {esc(row.get('error'))}</p>" if row.get("error") else ""
+
+    return f"""
+{err}
+<h2>{esc(case.label)} — run chose {case.original_choice}, judge chose
+  <b class='{"ok" if row["agrees_with_run"] else "bad"}'>{row['choice']}</b>
+  <span class='muted'>[{esc(row['mode'])}] {esc(row.get('model'))} {row.get('seconds', 0)}s
+  {esc(row.get('tokens') or '')} tok</span></h2>
+<p>{esc(row['reason'])}</p>
+<div class='grid'>{cands}</div>
+{edits}{compare}{plan_patch}
+<h2>plan</h2><pre>{esc(json.dumps(case.plan, ensure_ascii=False, indent=2))}</pre>
+<h2>raw reply</h2><pre>{esc(decision['raw'][:4000])}</pre>
+<details><summary class='muted'>prompt sent ({len(prompt_text)} chars)</summary>
+<pre>{esc(prompt_text)}</pre></details>"""
+
+
+def make_handler(state: State):
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, ctype, body):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            u = urllib.parse.urlparse(self.path)
+            q = urllib.parse.parse_qs(u.query)
+            if u.path == "/":
+                return self._send(200, "text/html; charset=utf-8", page(state, None))
+            if u.path == "/prompt":
+                name = os.path.basename(q.get("name", [""])[0])
+                p = os.path.join(PROMPT_DIR, name)
+                body = open(p, encoding="utf-8").read() if os.path.exists(p) else ""
+                return self._send(200, "text/plain; charset=utf-8", body.encode())
+            if u.path == "/img":
+                p = q.get("p", [""])[0]
+                if not os.path.exists(p):
+                    return self._send(404, "text/plain", b"no image")
+                with open(p, "rb") as fh:
+                    return self._send(200, "image/png", fh.read())
+            return self._send(404, "text/plain", b"not found")
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            f = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8"))
+
+            def one(k, d=""):
+                return (f.get(k) or [d])[0]
+
+            try:
+                case = cases_mod.load_case(state.run, one("dirname"), one("turn"))
+                if case is None:
+                    return self._send(200, "text/html", b"<p class='bad'>case not found</p>")
+
+                template = one("prompt")
+                if one("save"):
+                    name = os.path.basename(one("prompt_name")) or "scratch.txt"
+                    with open(os.path.join(PROMPT_DIR, name), "w", encoding="utf-8") as fh:
+                        fh.write(template)
+
+                model = one("model").strip()
+                spec = one("backend", "vllm")
+                if spec == "vllm":
+                    probe = backends.VLLMBackend("", url=one("vllm_url"))
+                    served = probe.served_models()
+                    if not served:
+                        return self._send(200, "text/html",
+                                          b"<p class='bad'>no vLLM server at that URL</p>")
+                    model = model or served[0]
+                else:
+                    model = model or "gpt-5"
+
+                backend = backends.make_backend(
+                    spec, model=model, vllm_url=one("vllm_url"),
+                    temperature=float(one("temperature", "0") or 0),
+                    max_tokens=int(one("max_tokens", "1024") or 1024))
+
+                with LOCK:
+                    row = judge_debug.run_case(
+                        case, template, backend, state.out,
+                        order_mode=actions.run_order_mode(state.run))
+                decision = actions.parse_response(
+                    open(os.path.join(state.out, case.dirname, case.turn, "raw.txt"),
+                         encoding="utf-8").read(), len(case.candidates))
+                prompt_text = open(os.path.join(state.out, case.dirname, case.turn, "prompt.txt"),
+                                   encoding="utf-8").read()
+                html_out = result_html(case, row, decision, prompt_text,
+                                       row.get("edited_png"), row["chosen_png"])
+                return self._send(200, "text/html; charset=utf-8", html_out.encode("utf-8"))
+            except Exception:
+                tb = traceback.format_exc()
+                return self._send(200, "text/html; charset=utf-8",
+                                  f"<pre class='bad'>{esc(tb)}</pre>".encode())
+
+    return H
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run", default=judge_debug.DEFAULT_RUN)
+    ap.add_argument("--out", default=os.path.join(HERE, "OUT", "lab"))
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--port", type=int, default=8620)
+    a = ap.parse_args()
+    os.makedirs(a.out, exist_ok=True)
+    state = State(a.run, a.out)
+    print(f"[judge-lab] {len(state.case_list)} cases from {a.run}")
+    print(f"[judge-lab] http://{a.host}:{a.port}/   (results -> {a.out})")
+    ThreadingHTTPServer((a.host, a.port), make_handler(state)).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

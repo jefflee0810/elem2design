@@ -1,0 +1,174 @@
+"""What the judge is allowed to return, and what happens to the canvas when it does.
+
+The pipeline's judge only picks an index. This lets it also hand back corrections, so a prompt can
+be tried in three increasingly interventionist modes without changing any calling code:
+
+    {"choice": 0, "reason": "..."}                          pick one           (pipeline parity)
+    {"choice": 0, "reason": "...", "edits": [...]}          pick, then fix     the element numbers
+    {"choice": 0, "reason": "...", "plan": {...}}           pick, then rewrite the plan
+
+`edits` are PARTIAL: an entry needs `index` plus whichever fields it wants to change, and every
+other field of that element is kept. That matters because a judge asked to restate a whole element
+tends to drop `font`/`color`/`order`, and a text element missing an attribute is silently discarded
+by the renderer's schema.
+
+Rendering an edit re-uses the run's own committed history: the turns before this one are replayed
+from their `accepted.txt`, so the only thing that differs from the original picture is this turn.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from common.parsing import _balanced_json  # noqa: E402
+
+OBJ = re.compile(r"\{[^{}]*\}")
+EDITABLE = {"left", "top", "width", "height", "font_size", "angle", "text_align",
+            "letter_spacing", "line_height", "capitalize", "font", "color", "order"}
+
+
+# --------------------------------------------------------------------------- parsing
+
+def parse_response(raw: str, n_candidates: int) -> dict:
+    """(choice, reason, edits, plan, mode). Never raises -- a bad reply is a datapoint, not a crash."""
+    text = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.DOTALL).strip()
+    text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.MULTILINE).strip()
+    out = {"choice": None, "reason": "", "edits": [], "plan": None, "mode": "unparsed",
+           "raw": raw}
+
+    obj = _balanced_json(text)
+    if isinstance(obj, dict):
+        out["mode"] = "json"
+        out["reason"] = str(obj.get("reason") or "")
+        c = obj.get("choice")
+        try:
+            c = int(c)
+            # the prompt numbers from 0; exactly n is the one value that can only be 1-based
+            out["choice"] = c if 0 <= c < n_candidates else (n_candidates - 1 if c == n_candidates
+                                                             else None)
+        except (TypeError, ValueError):
+            out["choice"] = None
+        edits = obj.get("edits")
+        if isinstance(edits, list):
+            out["edits"] = [e for e in edits if isinstance(e, dict) and "index" in e]
+        plan = obj.get("plan")
+        if isinstance(plan, dict):
+            out["plan"] = plan
+    else:
+        m = re.search(r'"choice"\s*:\s*(\d+)', text)
+        if m:
+            c = int(m.group(1))
+            out["choice"] = c if 0 <= c < n_candidates else None
+            out["mode"] = "regex"
+
+    if out["choice"] is None:
+        out["choice"] = 0
+        out["mode"] = "fallback" if out["mode"] == "unparsed" else out["mode"] + "_no_choice"
+    return out
+
+
+# --------------------------------------------------------------------------- applying
+
+def elements_of(text: str) -> list[dict]:
+    out = []
+    for m in OBJ.finditer(text or ""):
+        try:
+            o = json.loads(m.group(0))
+        except Exception:
+            continue
+        if isinstance(o.get("index"), int):
+            out.append(o)
+    return out
+
+
+def apply_edits(candidate_text: str, edits: list[dict], *, allowed=EDITABLE) -> tuple[str, list]:
+    """Merge partial edits into the candidate's elements. Returns (new text, applied log).
+
+    Only fields in `allowed` are taken, and only for indices the candidate already has -- a judge
+    is correcting this group's placement, not inventing elements or renaming text.
+    """
+    els = elements_of(candidate_text)
+    by_index = {e["index"]: e for e in els}
+    applied = []
+    for edit in edits:
+        i = edit.get("index")
+        if i not in by_index:
+            applied.append({"index": i, "skipped": "not in this candidate"})
+            continue
+        changed = {}
+        for k, v in edit.items():
+            if k == "index" or k not in allowed:
+                continue
+            old = by_index[i].get(k)
+            if old != v:
+                by_index[i][k] = v
+                changed[k] = [old, v]
+        applied.append({"index": i, "changed": changed})
+    # keep the original ordering of the elements
+    return " ".join(json.dumps(e, ensure_ascii=False) for e in els), applied
+
+
+def apply_plan_patch(plan: dict, patch: dict | None) -> dict:
+    if not patch:
+        return plan
+    out = copy.deepcopy(plan)
+    for k, v in patch.items():
+        out[k] = v
+    return out
+
+
+# --------------------------------------------------------------------------- rendering
+
+_RECORDS: dict[tuple[str, str], object] = {}
+
+
+def _record(case):
+    key = (case.meta.get("split") or "test", case.design_id)
+    if key not in _RECORDS:
+        from common import design_data
+
+        recs = design_data.load_records(key[0], [key[1]])
+        _RECORDS[key] = recs.get(key[1])
+    return _RECORDS[key]
+
+
+def accumulated_before(case) -> str:
+    """The run's own committed output for every turn before this one."""
+    from common.render_util import chunk
+
+    ddir = os.path.join(case.run, case.dirname)
+    turns = sorted(t for t in os.listdir(ddir) if t.startswith("turn_"))
+    acc = ""
+    for t in turns[: case.turn_index]:
+        p = os.path.join(ddir, t, "accepted.txt")
+        if os.path.exists(p):
+            acc += chunk(open(p, encoding="utf-8").read())
+    return acc
+
+
+def render(case, turn_text: str, out_path: str, *, order_mode: str | None = None) -> str | None:
+    """Render the design as it would look if this turn produced `turn_text`. None on failure."""
+    from common.render_util import chunk, render_prediction
+
+    rec = _record(case)
+    if rec is None:
+        return None
+    img = render_prediction(accumulated_before(case) + chunk(turn_text), rec,
+                            order_mode=order_mode)
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    img.save(out_path)
+    return out_path
+
+
+def run_order_mode(run: str) -> str | None:
+    """Whatever the run itself used, so a re-render stacks its layers the same way."""
+    try:
+        with open(os.path.join(run, "run_config.json"), encoding="utf-8") as fh:
+            return json.load(fh).get("order_mode")
+    except Exception:
+        return None

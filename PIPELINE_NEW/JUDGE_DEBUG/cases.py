@@ -1,0 +1,172 @@
+"""One judged turn, loaded back out of a finished run directory.
+
+A "case" is everything the judge saw (or could have seen) at one turn: the plan, the canvas before
+it, every candidate's render AND its raw element JSON, plus what the original run actually chose.
+Loading from disk rather than re-running the pipeline is the whole point -- iterating on a prompt
+should cost one API call, not a planner and a predictor.
+
+Directory names may be `<index>_<design_id>` (newer runs) or a bare `<design_id>`; the design id
+always comes from meta.json rather than from the name.
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+
+
+def _load(path, default=None):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh) if path.endswith(".json") else fh.read()
+    except Exception:
+        return default
+
+
+@dataclass
+class Candidate:
+    k: int
+    png: str
+    text: str                      # the predictor's raw element JSON for this candidate
+    coverage: float | None = None
+    meta: dict = field(default_factory=dict)
+
+
+@dataclass
+class Case:
+    run: str
+    dirname: str                   # what it is called on disk
+    design_id: str
+    turn: str                      # "turn_02"
+    turn_index: int
+    canvas: tuple[int, int]
+    plan: dict                     # the `turn_plan` object
+    plan_full: dict                # planner_plan.json in full (repairs, forced, ...)
+    target_ids: list[int]
+    render_text: list[str]
+    candidates: list[Candidate]
+    previous_canvas: str | None    # canvas as it stood before this turn, if any
+    accepted_text: str             # what the run committed for this turn
+    original_choice: int | None
+    original_mode: str | None
+    meta: dict = field(default_factory=dict)
+
+    @property
+    def label(self) -> str:
+        return f"{self.dirname}/{self.turn}"
+
+    def target_lines(self) -> str:
+        """`element 16: kind=text, text="..."` for this group.
+
+        Deliberately WITHOUT the predictor's `asset=<image>` marker. `<image>` is how the judge
+        prompt marks a real picture slot, so leaving it here turns every image element into a slot
+        with nothing behind it and shifts every candidate picture down by one. The judge reads the
+        rendered canvases, so it never needed the raw asset anyway.
+        """
+        out = []
+        for i in self.target_ids:
+            t = self.render_text[i] if i < len(self.render_text) else ""
+            if t == "":
+                out.append(f"element {i}: kind=image")
+            else:
+                out.append(f"element {i}: kind=text, text={json.dumps(t, ensure_ascii=False)}")
+        return "\n".join(out)
+
+    def candidate_text_block(self) -> str:
+        """The candidates' element JSON, labelled -- for prompts that judge the numbers too."""
+        return "\n\n".join(f"[CANDIDATE {c.k} ELEMENTS]\n{c.text.strip()}" for c in self.candidates)
+
+
+def _turn_dirs(design_dir: str) -> list[str]:
+    return sorted(t for t in os.listdir(design_dir) if t.startswith("turn_"))
+
+
+def load_case(run: str, dirname: str, turn: str) -> Case | None:
+    ddir = os.path.join(run, dirname)
+    tdir = os.path.join(ddir, turn)
+    meta = _load(os.path.join(ddir, "meta.json"), {}) or {}
+    plan_full = _load(os.path.join(tdir, "planner_plan.json"), {}) or {}
+    plan = plan_full.get("turn_plan") or {}
+    if not plan:
+        return None
+
+    cmeta = _load(os.path.join(tdir, "cand_meta.json"), {}) or {}
+    per_cand = cmeta.get("candidates") or []
+    cands, k = [], 0
+    while os.path.exists(os.path.join(tdir, f"cand_{k}.png")):
+        cm = per_cand[k] if k < len(per_cand) else {}
+        cands.append(Candidate(
+            k=k,
+            png=os.path.join(tdir, f"cand_{k}.png"),
+            text=_load(os.path.join(tdir, f"cand_{k}.txt"), "") or "",
+            coverage=cm.get("coverage"),
+            meta=cm,
+        ))
+        k += 1
+    if not cands:
+        return None
+
+    turns = _turn_dirs(ddir)
+    ti = turns.index(turn)
+    prev = None
+    if ti > 0:
+        p = os.path.join(ddir, turns[ti - 1], "canvas.png")
+        prev = p if os.path.exists(p) else None
+
+    judge = _load(os.path.join(tdir, "judge.json"), {}) or {}
+    canvas = meta.get("canvas") or [0, 0]
+    return Case(
+        run=run,
+        dirname=dirname,
+        design_id=meta.get("design_id") or dirname.split("_", 1)[-1],
+        turn=turn,
+        turn_index=ti,
+        canvas=(int(canvas[0]), int(canvas[1])),
+        plan=plan,
+        plan_full=plan_full,
+        target_ids=[int(i) for i in (plan.get("elements") or [])],
+        render_text=meta.get("render_text") or [],
+        candidates=cands,
+        previous_canvas=prev,
+        accepted_text=_load(os.path.join(tdir, "accepted.txt"), "") or "",
+        original_choice=judge.get("chosen"),
+        original_mode=judge.get("mode"),
+        meta=meta,
+    )
+
+
+def design_dirs(run: str) -> list[str]:
+    """Design directories, in dataset order when the run recorded an index prefix."""
+    out = [d for d in os.listdir(run)
+           if os.path.isdir(os.path.join(run, d))
+           and os.path.exists(os.path.join(run, d, "meta.json"))]
+
+    def key(d):
+        head, _, _tail = d.partition("_")
+        return (0, int(head), d) if head.isdigit() else (1, 0, d)
+
+    return sorted(out, key=key)
+
+
+def iter_cases(run: str, *, designs: list[str] | None = None, limit: int = 0,
+               min_candidates: int = 2, only_distinct: bool = True):
+    """Cases worth judging: at least `min_candidates`, and by default not all-identical.
+
+    A turn whose candidates came out byte-identical tells you nothing about a prompt change, and
+    those are common early in a design -- one background element, every sample the same.
+    """
+    n = 0
+    for dirname in (designs or design_dirs(run)):
+        ddir = os.path.join(run, dirname)
+        if not os.path.isdir(ddir):
+            continue
+        for turn in _turn_dirs(ddir):
+            case = load_case(run, dirname, turn)
+            if case is None or len(case.candidates) < min_candidates:
+                continue
+            if only_distinct and len({c.text.strip() for c in case.candidates}) < 2:
+                continue
+            yield case
+            n += 1
+            if limit and n >= limit:
+                return

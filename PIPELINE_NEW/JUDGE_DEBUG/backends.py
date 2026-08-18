@@ -1,0 +1,178 @@
+"""One chat interface, two providers: a local vLLM server and the OpenAI API.
+
+Both speak chat-completions with the same multimodal content parts, so a prompt can be tried
+against Qwen locally and GPT hosted without touching anything above this file. What differs is
+handled here and nowhere else:
+
+  * auth -- vLLM needs none, OpenAI needs a key
+  * thinking -- Qwen3.5 will otherwise burn the whole token budget inside <think> and return an
+    empty string, so `chat_template_kwargs.enable_thinking=False` goes on vLLM requests only.
+    Sending that key to OpenAI is a 400.
+  * `max_tokens` vs `max_completion_tokens` -- the newer OpenAI models reject the old name.
+
+Everything is stdlib urllib: `openai` is not installed in `e2d`, and adding a dependency to try a
+prompt is not worth it.
+"""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+
+MAX_SIDE = 768          # keeps a 5-candidate request near 1MB and the vision tokens bounded
+
+
+def data_url(path: str, max_side: int = MAX_SIDE) -> str:
+    from PIL import Image
+
+    img = Image.open(path).convert("RGB")
+    if max(img.size) > max_side:
+        s = max_side / max(img.size)
+        img = img.resize((max(1, int(img.width * s)), max(1, int(img.height * s))))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", optimize=True)
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def build_parts(text: str, image_paths: list[str], max_side: int = MAX_SIDE) -> list[dict]:
+    """Split the prompt on `<image>` so each picture becomes its own content part, in order.
+
+    The images have to be interleaved with their labels rather than appended in a block: a model
+    handed N unlabelled pictures routinely returns an index that does not match the one it just
+    described.
+    """
+    parts, chunks = [], text.split("<image>")
+    for i, chunk in enumerate(chunks):
+        if chunk:
+            parts.append({"type": "text", "text": chunk})
+        if i < len(image_paths):
+            parts.append({"type": "image_url",
+                          "image_url": {"url": data_url(image_paths[i], max_side)}})
+    return parts
+
+
+class Backend:
+    """A chat endpoint. `complete(parts) -> (text, info)` and never raises."""
+
+    name = "base"
+
+    def __init__(self, model: str, *, temperature: float = 0.0, max_tokens: int = 1024,
+                 timeout: float = 300.0, retries: int = 2):
+        self.model = model
+        self.temperature = temperature
+        self.max_tokens = max_tokens
+        self.timeout = timeout
+        self.retries = retries
+
+    # -- subclass hooks
+    def _url(self) -> str: ...
+    def _headers(self) -> dict: return {"Content-Type": "application/json"}
+    def _payload(self, parts) -> dict: ...
+
+    def complete(self, parts: list[dict]) -> tuple[str, dict]:
+        payload = self._payload(parts)
+        body = json.dumps(payload).encode("utf-8")
+        last = None
+        for attempt in range(self.retries + 1):
+            t0 = time.time()
+            try:
+                req = urllib.request.Request(self._url(), data=body, headers=self._headers())
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    obj = json.loads(resp.read().decode("utf-8"))
+                msg = obj["choices"][0]["message"]
+                text = msg.get("content") or ""
+                return text, {
+                    "backend": self.name, "model": self.model,
+                    "seconds": round(time.time() - t0, 2),
+                    "usage": obj.get("usage") or {},
+                    "finish_reason": obj["choices"][0].get("finish_reason"),
+                }
+            except urllib.error.HTTPError as exc:
+                last = f"HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:400]}"
+            except Exception as exc:
+                last = f"{type(exc).__name__}: {exc}"
+            if attempt < self.retries:
+                time.sleep(1.5 * (attempt + 1))
+        return "", {"backend": self.name, "model": self.model, "error": last}
+
+
+class VLLMBackend(Backend):
+    name = "vllm"
+
+    def __init__(self, model: str, url: str = "http://127.0.0.1:18011", **kw):
+        super().__init__(model, **kw)
+        self.url = url.rstrip("/")
+
+    def _url(self):
+        return f"{self.url}/v1/chat/completions"
+
+    def _payload(self, parts):
+        return {
+            "model": self.model,
+            "messages": [{"role": "user", "content": parts}],
+            "max_tokens": self.max_tokens,
+            "temperature": self.temperature,
+            "top_p": 1.0,
+            # Qwen3.5 otherwise spends the entire budget inside <think> and returns nothing
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+
+    def ready(self) -> bool:
+        try:
+            with urllib.request.urlopen(f"{self.url}/v1/models", timeout=5) as r:
+                return r.status == 200
+        except Exception:
+            return False
+
+    def served_models(self) -> list[str]:
+        try:
+            with urllib.request.urlopen(f"{self.url}/v1/models", timeout=5) as r:
+                return [m["id"] for m in json.loads(r.read())["data"]]
+        except Exception:
+            return []
+
+
+class OpenAIBackend(Backend):
+    name = "openai"
+
+    def __init__(self, model: str = "gpt-5", api_key: str | None = None,
+                 base_url: str = "https://api.openai.com/v1", **kw):
+        super().__init__(model, **kw)
+        self.api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
+        self.base = base_url.rstrip("/")
+        if not self.api_key:
+            raise SystemExit("OPENAI_API_KEY is not set (export it, or pass --openai-key)")
+
+    def _url(self):
+        return f"{self.base}/chat/completions"
+
+    def _headers(self):
+        return {"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"}
+
+    def _payload(self, parts):
+        p = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": parts}],
+            # the newer models reject `max_tokens`; this name is accepted by both generations
+            "max_completion_tokens": self.max_tokens,
+        }
+        # reasoning models only accept the default temperature, so only send it when it differs
+        if self.temperature != 1.0:
+            p["temperature"] = self.temperature
+        return p
+
+    def ready(self) -> bool:
+        return bool(self.api_key)
+
+
+def make_backend(spec: str, *, model: str, vllm_url: str, openai_key: str | None = None,
+                 **kw) -> Backend:
+    if spec == "vllm":
+        return VLLMBackend(model, url=vllm_url, **kw)
+    if spec == "openai":
+        return OpenAIBackend(model, api_key=openai_key, **kw)
+    raise SystemExit(f"unknown backend {spec!r} (expected vllm or openai)")
