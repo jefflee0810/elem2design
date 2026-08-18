@@ -37,8 +37,10 @@ from common import prompt_render as pr  # noqa: E402
 # the same names, and whichever lands first wins -- the predictor must resolve to the code that
 # trained it, so the two agents stay in separate processes.
 QWEN_SRC = "/home/cvlab19/project/jaeho/Qwen-VL-Series-Finetune/src"
+# Trained on predictor_train_IG_order_pixel_sorted_h.json, so its `order` is a rank WITHIN the
+# group, not a design-wide z-rank -- run this checkpoint with `--order-mode group`.
 DEFAULT_MODEL = ("/mnt/storage/jaeho/Trained_models/Qwen3-VL-8B-Instruct/"
-                 "PIPELINE_NEW_PIXEL/checkpoint-3124")
+                 "PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-1420")
 
 # from the training run (wandb metadata of run-20260813_192235): resizing or pooling differently
 # would hand the model a different picture than it was trained on
