@@ -457,6 +457,13 @@ def main():
             print("[warn] judge not ready; candidates will fall back to index 0")
 
     _check_served(args)
+    lim = judge.limits
+    print(f"[judge] images per request: {judge.max_images} "
+          f"(server limit {lim['by_count']}, context allows {lim['by_context']} at "
+          f"{lim['max_side']}px = {lim['image_tokens']} tok/image)")
+    if judge.max_images < 30:
+        print(f"[judge] a group with many image elements will have assets trimmed. "
+              f"Raise --max-len on run_judge.sh, or lower JUDGE_IMAGE_SIDE, to fit more.")
     render_util.set_order_mode(args.order_mode)
     print(f"[renderer] {renderer_env.values()}")
     print(f"[renderer] order mode: {args.order_mode}")

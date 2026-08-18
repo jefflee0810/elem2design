@@ -26,7 +26,24 @@ from common.http import post_json, wait_for  # noqa: E402
 from common.parsing import parse_judge_pick  # noqa: E402
 from common.prompt_render import JUDGE, load_prompt, render_template  # noqa: E402
 
-MAX_SIDE = 768  # keeps the request ~1 MB for N=3 and the vision token count bounded
+# Longest side every picture is downscaled to before it is sent. This is the single knob that
+# decides how much CONTEXT a judge request costs: at patch 16 / merge 2, one 3:4 image is ~432
+# tokens at 768, ~192 at 512, ~108 at 384. With --max-model-len 16384 that is ~34 / ~77 / ~137
+# pictures per request. Override with JUDGE_IMAGE_SIDE.
+MAX_SIDE = int(os.environ.get("JUDGE_IMAGE_SIDE", 768))
+
+# Qwen vision geometry, for estimating a request's token cost before sending it.
+_PATCH, _MERGE = 16, 2
+
+
+def _image_tokens(side: int = 0) -> int:
+    """Worst-case vision tokens for one picture downscaled to `side` -- assume it is square."""
+    import math
+
+    side = side or MAX_SIDE
+    g = math.ceil(side / _PATCH)
+    g += g % _MERGE
+    return (g * g) // (_MERGE * _MERGE)
 
 
 def _data_url(path: str) -> str:
@@ -49,25 +66,38 @@ class JudgeClient:
         self.model = model
         self.timeout = timeout
         self.retries = retries
-        # vLLM enforces --limit-mm-per-prompt and answers 400 when a request goes over. 0 asks the
-        # server what it allows; anything else pins it. Exceeding it costs the whole judgment, so
-        # the request is trimmed rather than sent to fail.
-        self.max_images = max_images or self._server_image_limit()
+        # A request can fail two different ways, and both cost the whole judgment:
+        #   * more pictures than --limit-mm-per-prompt  -> 400
+        #   * more tokens than --max-model-len          -> 400
+        # Raising the first limit alone just swaps one for the other, so the budget is the smaller
+        # of the two and the request is trimmed to fit rather than sent to fail.
+        served = self._server_limits()
+        by_count = max_images or served["images"]
+        by_context = (served["context"] - self.RESERVE_TOKENS) // max(_image_tokens(), 1)
+        self.max_images = max(1, min(by_count, by_context))
+        self.limits = {"by_count": by_count, "by_context": by_context,
+                       "image_tokens": _image_tokens(), "max_side": MAX_SIDE}
 
-    def _server_image_limit(self) -> int:
-        """What the server says it accepts, or a conservative 10 if it will not say."""
+    RESERVE_TOKENS = 2500      # prompt text + the reply; measured prompts run ~1.5k
+
+    def _server_limits(self) -> dict:
+        """(image limit, context length) the server reports, with conservative fallbacks."""
         import json
         import urllib.request
 
+        out = {"images": 10, "context": 16384}
         try:
             with urllib.request.urlopen(f"{self.url}/v1/models", timeout=5) as r:
                 info = json.loads(r.read())["data"][0]
             lim = (info.get("max_mm_per_prompt") or {}).get("image")
             if isinstance(lim, int) and lim > 0:
-                return lim
+                out["images"] = lim
+            ctx = info.get("max_model_len")
+            if isinstance(ctx, int) and ctx > 0:
+                out["context"] = ctx
         except Exception:
             pass
-        return 10
+        return out
 
     def ready(self, timeout: float = 1800.0) -> bool:
         return wait_for(f"{self.url}/v1/models", timeout=timeout, label="judge")
