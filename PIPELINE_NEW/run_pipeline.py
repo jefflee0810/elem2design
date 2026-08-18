@@ -73,7 +73,7 @@ from common import renderer_env  # noqa: E402  -- must precede any opencole impo
 renderer_env.pin(_renderer_overrides(sys.argv))
 
 from clients_planner import PlannerClient  # noqa: E402
-from common import design_data, parsing  # noqa: E402
+from common import design_data, parsing, wrap_fit  # noqa: E402
 from common import prompt_render as pr  # noqa: E402
 from common import render_util  # noqa: E402
 from common.render_util import chunk, render_prediction  # noqa: E402
@@ -240,12 +240,18 @@ def run_design(record, session_factory, planner: PlannerClient, judge: JudgeClie
         _write(os.path.join(tdir, "predictor_prompt.txt"), pred_text)
         _dump(os.path.join(tdir, "predictor_images.json"), pred_images)
 
-        parsed, renders = [], []
+        parsed, renders, widened = [], [], []
         for k, c in enumerate(cands):
             _write(os.path.join(tdir, f"cand_{k}.txt"), c)
             cand = parsing.sanitize_prediction(c, target, record, attrs)
             if args.fill_missing == "center":
                 parsing.fill_missing(cand, target, record, attrs, next_order=900 + turn * 10)
+            if args.fix_wrap == "widen":
+                # a box too narrow for its text gets shredded into extra lines by wrap-to-fit;
+                # widening is done BEFORE the render so the judge compares corrected candidates
+                widened.append(wrap_fit.widen(cand, target, record,
+                                              threshold=args.wrap_threshold,
+                                              canvas_width=record.canvas_width))
             parsed.append(cand)
             img = render_prediction(pred_accum + chunk(cand.line), record)
             p = os.path.join(tdir, f"cand_{k}.png")
@@ -284,6 +290,10 @@ def run_design(record, session_factory, planner: PlannerClient, judge: JudgeClie
                "error": jinfo.get("error"),
                "assets_trimmed": jinfo.get("assets_trimmed", 0),
                "coverage": [c.coverage for c in parsed]})
+        if any(widened):
+            _dump(os.path.join(tdir, "wrap_fix.json"),
+                  {"threshold": args.wrap_threshold,
+                   "candidates": {str(k): v for k, v in enumerate(widened) if v}})
         _dump(os.path.join(tdir, "cand_meta.json"),
               {"distinct": len(set(c.line for c in parsed)),
                "candidates": [c.meta() for c in parsed]})
@@ -413,6 +423,14 @@ def main():
                          "(PIPELINE_NEW_PIXEL). group: `order` ranks within a group and the turn "
                          "sequence stacks the groups (predictor_train_IG_order_pixel_sorted)")
     ap.add_argument("--fill-missing", choices=["center", "none"], default="center")
+    # A predicted width narrower than its text makes wrap-to-fit add lines the element was not
+    # written with, and it renders 1.5-2x taller than the box predicted for it. `widen` grows the
+    # box to hold the text unwrapped -- see common/wrap_fit.py for how the threshold is calibrated.
+    ap.add_argument("--fix-wrap", choices=("off", "widen"), default="off",
+                    help="widen text boxes whose width forces unintended wrapping")
+    ap.add_argument("--wrap-threshold", type=float, default=wrap_fit.DEFAULT_THRESHOLD,
+                    help="wrapped ink height / predicted height above which the width is judged "
+                         f"too narrow (default {wrap_fit.DEFAULT_THRESHOLD}; GT never exceeds 1.0)")
     ap.add_argument("--intention-map", default=None)
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--no-wait", action="store_true", help="skip the server readiness poll")
@@ -491,6 +509,8 @@ def main():
         "predictor_temperature": args.predictor_temperature,
         "renderer": renderer_env.values(),
         "order_mode": args.order_mode,
+        "fix_wrap": args.fix_wrap,
+        "wrap_threshold": args.wrap_threshold,
         "order": "dataset (curated_final.json)",   # design iteration order, unrelated to z
         "prompt_sha256": {p: pr.prompt_sha256(p) for p in
                           (pr.PLANNER_FIRST, pr.PLANNER_CONTINUE, pr.PREDICTOR_FIRST,
