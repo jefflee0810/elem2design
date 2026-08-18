@@ -27,7 +27,7 @@ planner 가 자기 계획이 실제로 어떻게 그려졌는지 보고 다음 �
 |---|---|---|---|---|
 | planner | Qwen3-VL-8B + LoRA + vision merger | `jaeho_qwen` | 4 | HTTP 서버 :18010 |
 | predictor | Qwen3-VL-8B + LoRA (기본) | `jaeho_qwen` | 5 | orchestrator 안에서 in-process |
-| judge | Qwen3.5-9B | `e2d_junhwan` | 6 | vLLM OpenAI 서버 :18011 |
+| judge | Qwen3.5-27B | `e2d_junhwan` | 6,7 | vLLM OpenAI 서버 :18011 |
 
 planner 와 predictor 는 같은 env 를 쓴다. judge 만 따로인 이유는 **vllm 0.23.0 이
 `torch==2.11.0` 을 고정하고 `transformers 5.3.*` 을 명시적으로 배제**하는데, 그 5.3.0 이 정확히
@@ -59,17 +59,25 @@ predictor 는 백엔드가 둘이다.
 judge 서버만 미리 띄우면 되고, planner 는 파이프라인이 알아서 띄우고 끝나면 내린다.
 
 ```bash
-bash PIPELINE_NEW/servers/run_judge.sh --gpus 6 &        # 한 번만, 로딩 수 분
-# 27B 를 쓰려면: run_judge.sh --model .../models--Qwen--Qwen3.5-27B --gpus 6,7
-#   (--judge-model qwen3.5-27b-judge 로 부른다. 인자는 MODELS.md 참고)
+# judge 서버 (한 번만, 로딩 수 분). 9B 는 --gpus 6 하나로 충분하다.
+bash PIPELINE_NEW/servers/run_judge.sh \
+    --model /data/jaeho/huggingface/hub/models--Qwen--Qwen3.5-27B --gpus 6,7 &
 
 conda activate jaeho_qwen
 cd /home/cvlab19/project/jaeho/elem2design
 python PIPELINE_NEW/run_pipeline.py \
-    --split test --ids 5faaae28a637ee11e3f8dd9d --n 3 \
+    --split test --first-n 4 --n 5 \
+    --order-mode group \
     --planner-gpu 4 --predictor-gpu 5 \
-    --out-dir /data/jaeho/jaeho/RESULTS/PIPELINE_TEST/run5
+    --judge-model qwen3.5-27b-judge \
+    --out-dir /data/jaeho/jaeho/RESULTS/PIPELINE_TEST/run6
 ```
+
+`--judge-model` 은 서버가 실제로 서빙하는 이름이어야 한다(`run_judge.sh` 가 모델 경로에서 만든다:
+`models--Qwen--Qwen3.5-27B` → `qwen3.5-27b-judge`). 틀리면 시작 시점에 죽는다.
+
+**`--order-mode` 는 predictor 체크포인트와 짝이다** — 아래 「`--order-mode`」 참고. 현재 기본
+체크포인트(`PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-1420`)는 `group` 으로 돌려야 한다.
 
 `CUDA_VISIBLE_DEVICES` 를 직접 export 할 필요가 없다 — `--predictor-gpu` 로 이 프로세스를 고정하고
 planner 서버는 `--planner-gpu` 를 받아 별도 프로세스로 뜬다. planner 로그는 `<out-dir>/planner_server.log`
@@ -93,12 +101,13 @@ Qwen-VL-Series-Finetune 클론이 서로 달라서, **둘 다 최상위 `dataset
 |---|---|---|
 | `--n` | 3 | turn 당 predictor 샘플 수 |
 | `--predictor-backend` | qwen | `qwen` \| `llava` |
-| `--predictor-model` | 백엔드 기본값 | predictor 체크포인트 |
+| `--predictor-model` | 백엔드 기본값 | predictor 체크포인트. qwen 기본값은 `PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-1420` (→ `--order-mode group`) |
 | `--planner-gpu` / `--predictor-gpu` | 4 / 5 | 각각 planner 서버와 이 프로세스의 GPU |
 | `--planner-port` | 18010 | 자동 기동할 planner 서버 포트 |
 | `--planner-url` | — | 주면 자동 기동 대신 그 서버를 쓴다 |
 | `--planner-model` | — | `--planner-url` 과 함께 주면 `/health` 와 대조해 다르면 **중단** |
-| `--judge-model` | qwen3.5-9b-judge | `/v1/models` 와 대조해 다르면 중단 |
+| `--judge-model` | qwen3.5-9b-judge | `/v1/models` 와 대조해 다르면 중단. 27B 를 띄웠으면 `qwen3.5-27b-judge` |
+| `--order-mode` | global | `global` \| `group`. **체크포인트와 맞춰야 한다** (아래) |
 | `--out-dir` | (필수) | turn 별 렌더·프롬프트·로그가 여기 쌓인다 |
 | `--split` / `--ids` | test | 대상 샘플 |
 | `--start` / `--first-n` | 0 / 전체 | **데이터셋 순서**로 건너뛰기·개수 제한 (알파벳 정렬 아님) |
@@ -148,10 +157,14 @@ argv 를 훑어 opencole 이 로드되기 전에 적용한다(`_renderer_overrid
 그래서 z 는 렌더 전에 문자열을 정렬해서 강제해야 하는데, `order` 가 무엇을 뜻하는지가 **체크포인트마다
 다르다**. `--order-mode` 로 고른다.
 
-| 모드 | `order` 의 의미 | 정렬 방식 | 학습 데이터 |
-|---|---|---|---|
-| `global` (기본) | 디자인 전역 z-rank | 누적 문자열 전체를 한 덩어리로 합쳐 정렬 | `predictor_train_*_pixel.json` |
-| `group` | group 안에서의 rank (매 turn 0부터) | turn chunk 안에서만 정렬, chunk 순서는 유지 | `predictor_train_IG_order_pixel_sorted.json` |
+| 모드 | `order` 의 의미 | 정렬 방식 | 학습 데이터 | 체크포인트 |
+|---|---|---|---|---|
+| `global` (플래그 기본값) | 디자인 전역 z-rank | 누적 문자열 전체를 한 덩어리로 합쳐 정렬 | `predictor_train_*_pixel.json` | `PIPELINE_NEW_PIXEL/checkpoint-3124` |
+| `group` | group 안에서의 rank (매 turn 0부터) | turn chunk 안에서만 정렬, chunk 순서는 유지 | `predictor_train_IG_order_pixel_sorted_h.json` | **`PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-1420`** (현재 기본 predictor) |
+
+플래그 기본값은 `global` 인데 **기본 체크포인트는 `group` 을 요구한다.** 둘이 어긋나도 에러가 나지
+않으므로 `--order-mode group` 을 직접 주어야 한다. 맞는지 확인하는 법: `accepted.txt` 의 `order` 가
+turn 마다 `0` 부터 다시 시작하면 group, 디자인 전체에서 한 번씩만 쓰이면 global 이다.
 
 `global` 에서는 turn 경계가 z 정보를 담지 않는다. 실측하면 group 끼리 z 로 교차하는 일이
 흔하다 — `qwen3_vl_pixel` 320개 기준 **요소의 36%(1242/3482), 디자인의 77%** 가 이미 캔버스에 놓인
@@ -199,6 +212,27 @@ predictor 양쪽     element 0: kind=image, asset=<image>
                    element 2: kind=text, text="Spring Clean"
 ```
 
+### judge 가 받는 이미지
+
+**요소별 자산 이미지 + 이 turn 직전 캔버스 + 후보 전부.** 프롬프트에 슬롯이 나오는 순서와 같다:
+
+```
+[ELEMENTS IN THIS GROUP]
+element 22: kind=image, asset=<image>   ← 이미지 요소마다 1장 (element 순서)
+[CANVAS BEFORE THIS TURN] <image>       ← turn 0 이면 없음
+[CANDIDATE 0] <image> ... [CANDIDATE N-1] <image>
+```
+
+`asset=<image>` 는 predictor 가 받는 것과 **같은 그림**이다. judge 가 "이 요소가 빠졌다" 와
+"놓이긴 했는데 너무 작다" 를 구분하려면 원본 자산을 봐야 한다.
+
+> **한때 이 자산 그림이 아예 안 들어갔다.** 슬롯은 열려 있는데 `choose()` 가 캔버스와 후보만 담아서,
+> 그림이 자산 슬롯 개수만큼 밀렸다. 저장된 프롬프트 1,561개를 재생해 확인한 결과 **1,046개(67%)** 가
+> 그 상태였고, 그중 150개는 후보가 그림을 **하나도** 못 받았으며, **1,046개 전부에서
+> `[CANDIDATE k]` 가 `cand_k.png` 와 짝지어진 적이 없었다.** `judge_client` 가 슬롯 수와 이미지 수가
+> 어긋나면 요청을 보내지 않고 `mode="slot_mismatch"` 로 돌려준다. **`qwen3_vl_pixel` 실행의 judge
+> 결과는 이 상태에서 나온 것이라 baseline 으로 쓰면 안 된다.**
+
 ### 이미지 순서 (슬롯 순서와 일치해야 함)
 
 | | turn 0 | turn k>0 |
@@ -237,7 +271,8 @@ predictor 양쪽     element 0: kind=image, asset=<image>
       cand_0.txt  cand_1.txt  cand_2.txt        후보 원문
       cand_0.png  cand_1.png  cand_2.png        후보별 누적 렌더
       cand_meta.json       후보별 coverage / 버린 id / 보정 / 합성
-      judge_prompt.txt     judge_raw.txt        judge.json
+      judge_prompt.txt     judge_raw.txt
+      judge.json           chosen(=cand_*.png 인덱스) / pool / mode / coverage
       canvas.png           선택본 = 다음 turn 의 입력
     turn_01/ ...
     plans.md         turn 별 plan 을 한눈에 (layout_instruction·rationale 포함)
@@ -257,11 +292,27 @@ step 별 plan 은 `plans.md` 하나만 열면 된다.
 
 ## 6. 루프 세부
 
-### judge 앞의 coverage 게이트
+### judge 는 모든 후보를 본다 (coverage 게이트 없음)
 
-요소를 빠뜨린 후보가 더 "예뻐" 보일 수 있다. 그래서 **완결성(coverage)이 최대인 후보만** judge 에
-넘긴다. 후보가 하나로 좁혀지면 judge 를 아예 부르지 않고(`mode: coverage_gate`), N개가 전부
-동일하면 그것도 건너뛴다(`mode: identical_candidates`). 어느 경로였는지는 `judge.json` 에 남는다.
+**후보 N개가 전부 judge 에 들어가고, 라벨은 후보 인덱스 그대로다** — `[CANDIDATE 3]` 은 항상
+`cand_3.png` 다. `choose(candidate_ids=[...])` 가 그 번호로 라벨을 붙이고 **그 번호를 그대로
+돌려주므로**, 위치↔인덱스 변환이 코드 어디에도 없다.
+
+예전에는 `coverage`(= plan 이 지시한 요소 중 실제로 내놓은 비율, `parsing.py:241`)가 최대인 후보만
+넘기는 게이트가 있었다. 요소를 빠뜨린 후보가 더 "예뻐" 보여 이기는 걸 막으려는 것이었는데, 두 가지
+이유로 없앴다.
+
+1. judge 가 이제 **요소별 원본 자산 이미지**를 보므로 "빠진 게 있는가" 를 직접 확인할 수 있다.
+   프롬프트에도 명시했다 — *"A candidate that dropped an element is not a valid winner however tidy
+   it looks"*.
+2. 걸러진 pool 을 넘기면 라벨이 **pool 위치**가 되어 `cand_*.png` 와 어긋났다(실측 1,561 turn 중
+   2건). 안 거르면 이 문제가 구조적으로 사라진다.
+
+`coverage` 는 막지 않고 `judge.json` 의 `coverage` 에 후보별로 **기록만** 한다 — judge 가 불완전한
+후보를 선호하기 시작하면 눈에 보이도록.
+
+N개가 전부 바이트 단위로 같으면 물어볼 게 없으므로 호출을 건너뛴다(`mode: identical_candidates`).
+그건 게이트가 아니라 낭비 방지다.
 
 ### planner 출력 복구
 
@@ -331,6 +382,14 @@ geometry 정규화가 필요한 이유: 모델이 가끔 `"height":"394"` 처럼
 
 `--no-thumbs` 로 끄면 예전처럼 원본 픽셀을 그대로 본다. `--no-prewarm` 은 미리 만들지 않고
 요청받을 때 만든다.
+
+### judge 프롬프트만 따로 실험하기
+
+`JUDGE_DEBUG/` 는 끝난 실행에서 judge 가 판단해야 했던 turn 들을 그대로 꺼내와, planner·predictor
+를 다시 돌리지 않고 프롬프트만 바꿔가며 재질의한다. 브라우저에서 프롬프트를 고치고 바로 결과를
+보는 루프와, 프롬프트 두 개를 여러 케이스에 돌려 비교하는 CLI 가 있다. vLLM 과 OpenAI API 둘 다
+붙는다. judge 가 후보를 고르는 데서 그치지 않고 **element 를 수정**하게 해보는 것도 된다(수정된
+turn 만 다시 렌더해서 전/후를 나란히 보여준다). 자세한 건 `JUDGE_DEBUG/README.md`.
 
 ### predictor 샘플링 온도
 
