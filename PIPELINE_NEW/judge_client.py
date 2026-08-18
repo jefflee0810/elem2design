@@ -67,9 +67,11 @@ class JudgeClient:
         # candidates, so their paths have to lead the image list in exactly that order.
         #
         # They used to be missing entirely: the slots were there, the pictures were not, so every
-        # image after them shifted up one and the last candidate was judged with no image at all.
-        # That hit 1046 of 1561 judged turns (67%). The count assertion below is what makes the
-        # failure loud instead of silent.
+        # picture shifted up by the number of asset slots. Replaying the 1561 saved prompts: 1046
+        # (67%) were affected, 150 of them had EVERY candidate image swallowed by the asset slots,
+        # and in none of the 1046 did a `[CANDIDATE k]` label ever get cand_k.png -- so those
+        # choices were meaningless with respect to the pictures. The count check below is what
+        # makes that loud instead of silent.
         images: list[str] = [p for p in (asset_paths or []) if p and os.path.exists(p)]
 
         block_lines = []
