@@ -92,16 +92,29 @@ class Backend:
                 req = urllib.request.Request(self._url(), data=body, headers=self._headers())
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     obj = json.loads(resp.read().decode("utf-8"))
-                msg = obj["choices"][0]["message"]
+                choice = obj["choices"][0]
+                msg = choice["message"]
                 text = msg.get("content") or ""
+                usage = obj.get("usage") or {}
                 info = {
                     "backend": self.name, "model": self.model,
                     "seconds": round(time.time() - t0, 2),
-                    "usage": obj.get("usage") or {},
-                    "finish_reason": obj["choices"][0].get("finish_reason"),
+                    "usage": usage,
+                    "finish_reason": choice.get("finish_reason"),
                 }
                 if dropped:
                     info["dropped_fields"] = dropped
+                if not text.strip():
+                    # A reasoning model splits max_completion_tokens between thinking and the
+                    # answer. If the thinking uses it all, `content` comes back EMPTY with
+                    # finish_reason "length" -- which looks like a broken client rather than a
+                    # budget problem, so say which it is.
+                    reasoned = (usage.get("completion_tokens_details") or {}).get(
+                        "reasoning_tokens")
+                    info["error"] = (
+                        f"the model returned no text (finish_reason={choice.get('finish_reason')!r}"
+                        + (f", {reasoned} reasoning tokens" if reasoned else "")
+                        + "). Raise max tokens, or lower reasoning effort.")
                 return text, info
             except urllib.error.HTTPError as exc:
                 raw = exc.read().decode("utf-8", "replace")
@@ -158,9 +171,16 @@ class VLLMBackend(Backend):
 class OpenAIBackend(Backend):
     name = "openai"
 
+    # A judge answer is one JSON object -- tens of tokens. Everything else the budget buys is
+    # thinking, and a reasoning model that runs out mid-thought returns nothing at all. So the
+    # caller's max_tokens is treated as the answer budget and this is added for the reasoning.
+    REASONING_HEADROOM = 4096
+
     def __init__(self, model: str = "gpt-5", api_key: str | None = None,
-                 base_url: str = "https://api.openai.com/v1", **kw):
+                 base_url: str = "https://api.openai.com/v1",
+                 reasoning_effort: str | None = "low", **kw):
         super().__init__(model, **kw)
+        self.reasoning_effort = reasoning_effort
         self.api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
         self.base = base_url.rstrip("/")
         if not self.api_key:
@@ -176,21 +196,26 @@ class OpenAIBackend(Backend):
         return {"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"}
 
     def _payload(self, parts):
-        return {
+        p = {
             "model": self.model,
             "messages": [{"role": "user", "content": parts}],
             # the newer models reject `max_tokens`; this name is accepted by both generations
-            "max_completion_tokens": self.max_tokens,
+            "max_completion_tokens": self.max_tokens + self.REASONING_HEADROOM,
             # Sent optimistically. The reasoning models accept only the default and answer
             # "does not support 0.0 with this model" -- `_adapt` drops it and retries, which
             # beats maintaining a list of which models those are.
             "temperature": self.temperature,
         }
+        if self.reasoning_effort:
+            # picking a candidate is a perception task, not a derivation; low effort keeps the
+            # thinking from eating the budget. Dropped by `_adapt` on a model that has no such knob.
+            p["reasoning_effort"] = self.reasoning_effort
+        return p
 
     def _adapt(self, payload, error_body):
         """Drop whichever optional field this model just refused."""
         low = error_body.lower()
-        for field in ("temperature", "top_p"):
+        for field in ("reasoning_effort", "temperature", "top_p"):
             if field in payload and field in low and (
                     "unsupported" in low or "does not support" in low
                     or "only the default" in low):

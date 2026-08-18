@@ -187,6 +187,7 @@ def run_case(case, template, backend, out_dir, *, order_mode=None, do_render=Tru
     }
     if info.get("usage"):
         row["tokens"] = info["usage"].get("total_tokens")
+        row["usage"] = info["usage"]
     with open(os.path.join(cdir, "decision.json"), "w", encoding="utf-8") as fh:
         json.dump({**row, "raw": raw, "edits": decision["edits"]}, fh, ensure_ascii=False, indent=2)
     if edited_text.strip() != base_text.strip():

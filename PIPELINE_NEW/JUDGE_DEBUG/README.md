@@ -66,6 +66,19 @@ python PIPELINE_NEW/JUDGE_DEBUG/serve_judge_debug.py --port 8620
 키가 없으면 스택 트레이스 대신 **안내 문구**가 오른쪽에 뜬다. vLLM 서버는 켜져 있지 않아도 되고,
 같은 프롬프트를 backend 만 바꿔가며 두 모델에 번갈아 물어볼 수 있다.
 
+**reasoning 모델은 예산을 생각과 답에 나눠 쓴다.** 생각이 다 써버리면 `content` 가 **빈 문자열**로
+오고 `finish_reason` 이 `"length"` 다 — 화면에는 raw reply 가 안 보이니 클라이언트가 고장난 것처럼
+보이는데, 실제로는 예산 문제다. 두 가지로 막는다.
+
+- `max_tokens`(화면의 max tokens)는 **답변 예산**으로 두고, 생각용으로 `REASONING_HEADROOM`
+  (기본 4096)을 얹어 `max_completion_tokens` 로 보낸다. 후보 고르는 답은 JSON 한 줄이라 수십
+  토큰이면 되고, 나머지는 전부 생각이다.
+- `reasoning_effort: "low"` 를 같이 보낸다. 후보 중 하나 고르기는 유도 과정이 아니라 지각 작업이라
+  낮은 노력으로 충분하다. 이 손잡이가 없는 모델이면 `_adapt` 가 떼고 재시도한다.
+
+그래도 비어 오면 **왜 비었는지**를 보여준다 — `finish_reason`, 프롬프트/완성 토큰, 그중 reasoning
+토큰이 표로 뜬다. 그때는 max tokens 를 올리거나 비-reasoning 모델을 쓰면 된다.
+
 토큰 한도는 `max_completion_tokens` 로 보낸다 — 신형 모델이 `max_tokens` 를 거부한다.
 
 `temperature` 는 일단 보내고, 거부당하면 **빼고 다시 보낸다**:
