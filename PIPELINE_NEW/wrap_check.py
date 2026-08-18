@@ -3,28 +3,45 @@
     python PIPELINE_NEW/wrap_check.py --run <out-dir>
     python PIPELINE_NEW/wrap_check.py --run <out-dir> --threshold 1.5 --write
 
-THE SIGNAL
+TWO QUESTIONS, NOT ONE
 
-The renderer wraps text to the predicted box width. When that width is narrower than the text
-needs, wrap-to-fit breaks it into more lines than it was written with, and the element renders far
-taller than the box that was predicted for it. So compare:
+  1. Did wrapping change the line count?
 
-    ratio = (ink height after wrapping at the predicted width) / (predicted height)
+     Exactly computable at inference -- the text is an INPUT to the predictor, not a label (its
+     prompt carries `element 2: kind=text, text="WE DON\'T HAVE\\nANOTHER PLANET"`). Wrap it at the
+     predicted width and compare to the newlines the text already had. No heuristic. About 19% of
+     elements.
 
-An element the predictor is coherent about renders at ratio ~1. One whose width is too narrow
-renders at 1.5-2x, because the extra lines have to go somewhere.
+  2. Were those extra lines wanted?
 
-Nothing here looks at the ground truth -- only at the prediction and what the renderer does with
-it -- so the same rule can run at render time.
+     Question 1 cannot answer this, and it is the one that matters. A one-line string a designer
+     means to flow across three lines is a CORRECT wrap, not damage. Measured on 290 elements whose
+     line count changed, 10% were of that kind.
 
-WHY IT WORKS AT ALL
+     The predicted height decides it:
+
+         ratio = (ink height after wrapping at the predicted width) / (predicted height)
+
+     A model that meant the text to wrap predicted a box tall enough for it (ratio ~1). One that
+     meant a single line predicted a short box, and wrapping overflows it 2-3x.
+
+         ratio 0.63   'Special offer'   1 -> 2 lines   intended
+         ratio 3.72   'Fake fur coat'   1 -> 3 lines   the width is too narrow
+
+So an element is flagged only when BOTH hold: wrapping changed the line count, and the height did
+not allow for it.
+
+WHY THE HEIGHT MEANS ANYTHING
 
 The predictor is trained on heights that already account for wrapping (predictor_train_*_h.json:
 each height covers the ink the renderer actually produces). A model that had learned that perfectly
-would always predict a height matching its own width, and this ratio would carry no information.
-It carries information because the model predicts height from the TEXT -- how many lines it means
-to write -- more reliably than it predicts a width wide enough to hold them. The ratio is measuring
-that disagreement, which is exactly the case where wrapping does damage.
+would always predict a height matching its own width, and the ratio would carry no information. It
+carries information because the model predicts height from the TEXT -- how many lines it means to
+write -- more reliably than it predicts a width wide enough to hold them.
+
+That also sets the threshold per checkpoint. On the group-order checkpoint, whose heights cover the
+ink, unchanged elements sit at ratio ~0.94 (p90 1.06) and 1.3 has real margin. On the older one,
+whose heights undershot, unchanged elements run to p90 1.33 and the boundary is blurred.
 
 WHAT TO DO ABOUT A FLAGGED ELEMENT
 
@@ -173,10 +190,13 @@ def check_run(run: str, threshold: float):
                 continue
             H = max(float(el["height"]), 1.0)
             ratio = w[1] / H
+            changed = lines_wrapped > texts[i].count("\n") + 1
             out.append({
                 "design": d, "index": i,
                 "ratio": round(ratio, 2),
-                "flagged": ratio > threshold,
+                "wrap_changed_lines": changed,
+                # both conditions: wrapping altered the text AND the height did not expect it
+                "flagged": changed and ratio > threshold,
                 "pred_w": el["width"], "pred_h": el["height"],
                 "wrapped_ink_h": round(w[1], 1),
                 "unwrapped_ink_h": round(n[1], 1),
@@ -202,17 +222,16 @@ def main():
     if not rows:
         raise SystemExit("no text elements found -- is this a finished run directory?")
     flagged = [r for r in rows if r["flagged"]]
-    truly_bad = [r for r in rows if r["lines_wrapped"] > r["lines_text"]]
-    hit = [r for r in flagged if r["lines_wrapped"] > r["lines_text"]]
+    changed = [r for r in rows if r["wrap_changed_lines"]]
+    intended = [r for r in changed if not r["flagged"]]
 
-    print(f"text elements            {len(rows)}")
-    print(f"wrap adds lines          {len(truly_bad)} ({len(truly_bad)/len(rows):.0%})"
-          f"   <- what we want to catch")
-    print(f"flagged at ratio > {a.threshold:<4}  {len(flagged)}")
-    if flagged:
-        print(f"  precision              {len(hit)/len(flagged):.0%}")
-    if truly_bad:
-        print(f"  recall                 {len(hit)/len(truly_bad):.0%}")
+    print(f"text elements                    {len(rows)}")
+    print(f"wrap changed the line count      {len(changed)} ({len(changed)/len(rows):.0%})"
+          f"   (exact, no heuristic)")
+    print(f"  of those, height allowed for it{len(intended):>4} "
+          f"({len(intended)/max(len(changed),1):.0%})   -> intended wrap, left alone")
+    print(f"  flagged (ratio > {a.threshold})         {len(flagged):>4} "
+          f"({len(flagged)/max(len(changed),1):.0%})   -> width too narrow")
 
     print(f"\nworst {a.show}:")
     for r in sorted(flagged, key=lambda r: -r["ratio"])[: a.show]:
