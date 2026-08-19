@@ -248,7 +248,9 @@ def result_html(case, row, decision, prompt_text, edited_png, base_png) -> str:
             f"<img src='/img?p={urllib.parse.quote(png)}'>"
             f"<pre>{esc(txt[:280])}</pre></div>"
             for k, (png, txt) in enumerate(zip(rt["renders"], rt["texts"])) if png)
-        retry = (f"<h2>predictor re-run <span class='muted'>{len(rt['renders'])} samples, "
+        warn = (f"<p class='bad'>{esc(rt['checkpoint_mismatch'])}</p>"
+                if rt.get("checkpoint_mismatch") else "")
+        retry = (warn + f"<h2>predictor re-run <span class='muted'>{len(rt['renders'])} samples, "
                  f"temperature {rt['temperature']}</span></h2>"
                  f"<p class='muted'>instruction before</p><pre>{esc(rt['layout_instruction_before'])}</pre>"
                  f"<p class='muted'>instruction after</p><pre>{esc(rt['layout_instruction_after'])}</pre>"

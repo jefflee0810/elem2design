@@ -35,6 +35,12 @@ from common import renderer_env  # noqa: E402,F401  -- pin flags before opencole
 import actions  # noqa: E402
 
 
+def run_predictor(run: str) -> str:
+    """The checkpoint that produced this run, or "" if it did not record one."""
+    p = os.path.join(run, "run_config.json")
+    return (json.load(open(p)).get("predictor_model") or "") if os.path.exists(p) else ""
+
+
 def _plan_of(run, dirname, turn):
     p = os.path.join(run, dirname, turn, "planner_plan.json")
     return (json.load(open(p)).get("turn_plan") or {}) if os.path.exists(p) else {}
@@ -70,6 +76,21 @@ class RetryRunner:
             sess.replay(plan, plan.get("elements") or [], accepted, canvas)
         return sess, record
 
+    def _mismatch(self, run: str) -> str:
+        """Warn when the retry model is not the one that produced the turns being replayed.
+
+        The replayed history and the resampled turn would then come from different checkpoints,
+        and `order` in particular means different things across them -- a difference in the output
+        would say as much about the swap as about the instruction.
+        """
+        theirs = run_predictor(run)
+        if not theirs or os.path.normpath(theirs) == os.path.normpath(self.model_path):
+            return ""
+        msg = (f"this run was predicted by {theirs}, the retry uses {self.model_path}; "
+               f"the replayed turns and the new one come from different checkpoints")
+        print(f"[retry] WARNING: {msg}")
+        return msg
+
     def run(self, case, layout_instruction: str, *, n: int = 5, temperature: float = 1.0,
             top_p: float = 0.95, out_dir: str | None = None, order_mode: str | None = None):
         """Sample this turn again under a new instruction. Returns the candidates and renders."""
@@ -77,6 +98,7 @@ class RetryRunner:
         before = plan.get("layout_instruction", "")
         plan["layout_instruction"] = layout_instruction
 
+        mismatch = self._mismatch(case.run)
         sess, record = self._session(case)
         cands, _prompt, _images = sess.sample(plan, case.target_ids, n=n,
                                               temperature=temperature, top_p=top_p)
@@ -105,6 +127,8 @@ class RetryRunner:
             "model": self.model_path,
             "temperature": temperature,
         }
+        if mismatch:
+            out["checkpoint_mismatch"] = mismatch
         if out_dir:
             with open(os.path.join(out_dir, "retry.json"), "w", encoding="utf-8") as fh:
                 json.dump(out, fh, ensure_ascii=False, indent=2)
