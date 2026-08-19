@@ -5,8 +5,8 @@
     cd /home/cvlab19/project/jaeho/elem2design
     python PIPELINE_NEW/run_pipeline.py --split test --ids <id> --n 3 --out-dir <dir>
 
-The predictor runs in this process (its renderer only exists in env `e2d`); the planner and judge
-are HTTP services in env `e2d_junhwan`.
+The predictor runs in this process; the planner is launched as its own process (see
+`planner_session`) and the judge is an HTTP service in env `e2d_junhwan`.
 
 Every turn writes its exact inputs and outputs under `<out-dir>/<design_id>/turn_NN/`, so any turn
 can be replayed or inspected without rerunning the models.
@@ -397,11 +397,9 @@ def main():
                     help="GPU for the predictor, loaded in this process")
     ap.add_argument("--n", type=int, default=3, help="predictor samples per turn")
     ap.add_argument("--max-turns", type=int, default=0)
-    # --- predictor: loaded in this process, so the flag fully determines it
-    ap.add_argument("--predictor-backend", choices=("llava", "qwen"), default="qwen",
-                    help="qwen = Qwen3-VL checkpoint (pixel coords); llava = LLaVA (pos_N tokens)")
+    # --- predictor: loaded in this process
     ap.add_argument("--predictor-model", default=None,
-                    help="checkpoint dir; defaults to the backend's DEFAULT_MODEL")
+                    help="checkpoint dir; defaults to predictor_session.DEFAULT_MODEL")
     ap.add_argument("--predictor-temperature", type=float, default=1.0)
     ap.add_argument("--predictor-top-p", type=float, default=0.95)
     # --- planner: loaded in this process by default, on its own GPU
@@ -491,21 +489,15 @@ def main():
     print(f"[renderer] order mode: {args.order_mode}")
     # the two backends live in different envs (llava pins transformers 4.44.2, qwen needs 5.3.0)
     # and emit different coordinates: llava `pos_N` tokens, qwen raw pixels
-    if args.predictor_backend == "qwen":
-        from predictor_session_qwen import (DEFAULT_MODEL, QwenPredictorSession,
-                                            load_predictor)
-        model_path = args.predictor_model or DEFAULT_MODEL
-        proc, model = load_predictor(model_path, device="cuda")
-        make_session = lambda r: QwenPredictorSession(model, proc, r)  # noqa: E731
-    else:
-        from predictor_session import DEFAULT_MODEL, PredictorSession, load_predictor
-        model_path = args.predictor_model or DEFAULT_MODEL
-        tok, model, proc = load_predictor(model_path)
-        make_session = lambda r: PredictorSession(model, tok, proc, r)  # noqa: E731
+    from predictor_session import DEFAULT_MODEL, QwenPredictorSession, load_predictor
+
+    model_path = args.predictor_model or DEFAULT_MODEL
+    proc, model = load_predictor(model_path, device="cuda")
+    make_session = lambda r: QwenPredictorSession(model, proc, r)  # noqa: E731
 
     _dump(os.path.join(args.out_dir, "run_config.json"), {
         "argv": sys.argv, "split": args.split, "n": args.n,
-        "predictor_model": model_path, "predictor_backend": args.predictor_backend,
+        "predictor_model": model_path,
         "planner_model": args.planner_model, "planner_url": args.planner_url,
         "planner_gpu": args.planner_gpu, "predictor_gpu": args.predictor_gpu,
         "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),

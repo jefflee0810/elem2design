@@ -8,7 +8,7 @@ predictor 는 orchestrator 프로세스 안에서 로드되므로 플래그 하�
 | | 어디서 실행 | env | 모델 지정 |
 |---|---|---|---|
 | planner | HTTP 서버 (:18010, 자동 기동) | `jaeho_qwen` | `--planner-model` (+ `--planner-gpu`) |
-| predictor | orchestrator 안 | `jaeho_qwen` 또는 `e2d` | `--predictor-backend` + `--predictor-model` |
+| predictor | orchestrator 안 | `jaeho_qwen` | `--predictor-model` |
 | judge | vLLM 서버 (:18011) | `e2d_junhwan` | 서버: `JUDGE_MODEL`/`JUDGE_NAME` · 파이프라인: `--judge-model` (검증) |
 
 planner 는 원래 `e2d_junhwan` 이었는데 `jaeho_qwen` 으로 옮겼다. 둘 다 transformers 5.3.0 이고
@@ -23,7 +23,7 @@ temperature 0 에서 같은 요청에 **문자 단위로 동일한 plan** 을 �
 planner    /mnt/sda1/junhwan/POSTERGEN/checkpoints/
              qwen3vl-8b-planner-w-retrieve-new-data-vision-frozen-6ep-b3
 predictor  /mnt/storage/jaeho/Trained_models/Qwen3-VL-8B-Instruct/
-             PIPELINE_NEW_PIXEL/checkpoint-3124          (--predictor-backend qwen, 기본)
+             PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-1420 (기본; --order-mode group 과 짝)
 judge      Qwen3.5-9B                                    (served name qwen3.5-9b-judge)
            Qwen3.5-27B 는 52GB 라 GPU 2장 (--gpus 6,7 → tensor-parallel-size 2)
 ```
@@ -44,7 +44,6 @@ conda activate jaeho_qwen
 python PIPELINE_NEW/run_pipeline.py \
     --split test --first-n 100 --n 3 \
     --planner-gpu 4 --predictor-gpu 5 \
-    --predictor-backend qwen \
     --predictor-model /mnt/storage/jaeho/.../checkpoint-3124 \
     --planner-model /mnt/sda1/junhwan/POSTERGEN/checkpoints/qwen3vl-8b-planner-w-retrieve-new-data-vision-frozen-6ep-b3 \
     --judge-model qwen3.5-9b-judge \
@@ -84,7 +83,7 @@ python PIPELINE_NEW/run_pipeline.py ... --planner-url http://127.0.0.1:18010
 
 ## predictor
 
-Qwen3-VL-8B + LoRA 하나다 (`predictor_session_qwen.py`, env `jaeho_qwen`). 좌표는 **픽셀**로 낸다
+Qwen3-VL-8B + LoRA 하나다 (`predictor_session.py`, env `jaeho_qwen`). 좌표는 **픽셀**로 낸다
 (`"left":216`).
 
 예전에는 LLaVA-Llama-3.1-8B 백엔드가 같이 있었고 좌표를 `pos_N` 토큰(0~223 양자화)으로 냈다.

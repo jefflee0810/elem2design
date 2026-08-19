@@ -142,26 +142,28 @@ def stage_render(design_id: str, order_mode: str = "global") -> bool:
 def stage_predictor(design_id: str, n: int, model_path: str) -> bool:
     import re
 
-    from predictor_session import PredictorSession, load_predictor
+    from predictor_session import DEFAULT_MODEL, QwenPredictorSession, load_predictor
 
     rec = design_data.load_records("train", [design_id])[design_id]
     ptr = _find(PLANNER_TRAIN, design_id)
     plan0 = json.loads(ptr["conversations"][1]["value"])["turn_plan"]
 
-    tok, model, proc = load_predictor(model_path)
-    good = _report(f"tokenizer len={len(tok)}", len(tok) == 128480, f"{len(tok)}")
-    pid = tok.convert_tokens_to_ids("pos_100")
-    good &= _report(f"pos_100 -> id {pid}", pid is not None and pid >= 128256)
-
-    sess = PredictorSession(model, tok, proc, rec)
+    proc, model = load_predictor(model_path or DEFAULT_MODEL, device="cuda")
+    sess = QwenPredictorSession(model, proc, rec)
     cands, _, _ = sess.sample(plan0, plan0["elements"], n=n)
     for k, c in enumerate(cands):
         print(f"    cand{k}: {c[:160]}")
-    shaped = all(re.search(r'\{"index":\d+,"left":"pos_\d+"', c) for c in cands)
-    good &= _report("all candidates well-formed", shaped)
-    nums = [int(m) for c in cands for m in re.findall(r'"pos_(\d+)"', c)]
-    good &= _report(f"pos range {min(nums) if nums else '-'}..{max(nums) if nums else '-'}",
-                    bool(nums) and min(nums) >= 0 and max(nums) <= 223)
+
+    # this checkpoint emits PIXELS -- `{"index":0,"left":216,...}` -- not pos_N tokens
+    good = _report("all candidates well-formed",
+                   all(re.search(r'\{"index":\s*\d+,\s*"left":\s*-?\d', c) for c in cands))
+    W, H = rec.canvas_width, rec.canvas_height
+    boxes = [json.loads(m) for c in cands for m in re.findall(r"\{[^{}]*\}", c)
+             if '"left"' in m]
+    inside = [b for b in boxes if isinstance(b.get("left"), (int, float))
+              and -W <= b["left"] <= 2 * W and -H <= b["top"] <= 2 * H]
+    good &= _report(f"coordinates plausible for a {W}x{H} canvas "
+                    f"({len(inside)}/{len(boxes)})", boxes and len(inside) == len(boxes))
     good &= _report(f"distinct candidates = {len(set(cands))}/{n}", len(set(cands)) > 1 or n == 1)
     return good
 
@@ -217,8 +219,8 @@ def main():
                     choices=["prompt", "render", "predictor", "planner", "judge"])
     ap.add_argument("--design-id", default=DEFAULT_ID)
     ap.add_argument("--n", type=int, default=3)
-    ap.add_argument("--predictor-model",
-                    default="/data/jaeho/TRAINED_MODEL/Llama-3.1-8B_group_planning_multiturn_discretized_final/checkpoint-2840")
+    ap.add_argument("--predictor-model", default=None,
+                    help="defaults to predictor_session.DEFAULT_MODEL")
     ap.add_argument("--planner-url", default="http://127.0.0.1:18010")
     ap.add_argument("--judge-url", default="http://127.0.0.1:18011")
     ap.add_argument("--order-mode", choices=sorted(PREDICTOR_TRAIN_BY_ORDER), default="global",

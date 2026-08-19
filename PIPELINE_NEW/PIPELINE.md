@@ -36,7 +36,7 @@ predictor 가 필요로 하는 버전이기 때문이다. 별도 프로세스·�
 교체된다.
 
 predictor 는 Qwen3-VL-8B + LoRA 하나이고 좌표는 **픽셀**(`"left":216`)로 낸다
-(`predictor_session_qwen.py`).
+(`predictor_session.py`).
 
 `parsing` 과 렌더는 아직 `pos_N` 토큰도 받는다 — 예전 LLaVA 백엔드가 그 형식이었고, 지금은
 **geometry 필드가 통째로 빠진 요소의 기본값**으로만 쓰인다(실측: 후보 230개에서 clamp 0건).
