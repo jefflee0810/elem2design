@@ -434,6 +434,10 @@ def main():
                     help="wrapped ink height / predicted height above which the width is judged "
                          f"too narrow (default {wrap_fit.DEFAULT_THRESHOLD}; GT never exceeds 1.0)")
     ap.add_argument("--intention-map", default=None)
+    ap.add_argument("--reference-json", default=None,
+                    help="retrieval ablation: a predictor-format json whose `image` lists carry "
+                         "the retrieved references; only their ids are used, so the pictures come "
+                         "from the same place as the default set")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--no-wait", action="store_true", help="skip the server readiness poll")
     args = ap.parse_args()
@@ -444,7 +448,8 @@ def main():
     args.out_dir = os.path.abspath(args.out_dir)
     os.makedirs(args.out_dir, exist_ok=True)
     intent = json.load(open(args.intention_map)) if args.intention_map else None
-    records = design_data.load_records(args.split, args.ids, intention_map=intent)
+    records = design_data.load_records(args.split, args.ids, intention_map=intent,
+                                      reference_json=args.reference_json)
     # Dataset order, not sorted(): `load_records` inserts in the order of *_curated_final.json and
     # dicts preserve that. Sorting alphabetically made `--first-n N` select a completely different
     # slice (only 1 of 100 designs overlapped on the test split) and broke comparability with every
@@ -505,6 +510,10 @@ def main():
         "predictor_temperature": args.predictor_temperature,
         "renderer": renderer_env.values(),
         "order_mode": args.order_mode,
+        "reference_json": args.reference_json,
+        # designs the ablation file did not cover, which therefore kept the DEFAULT references --
+        # they are not part of the ablation and should be dropped when comparing runs
+        "reference_fallbacks": getattr(design_data.load_records, "last_reference_fallbacks", []),
         "fix_wrap": args.fix_wrap,
         "wrap_threshold": args.wrap_threshold,
         "order": "dataset (curated_final.json)",   # design iteration order, unrelated to z

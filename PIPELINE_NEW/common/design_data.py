@@ -98,17 +98,45 @@ def _load_metadata() -> dict:
     return _META_CACHE
 
 
+def references_from_predictor_json(path: str) -> dict[str, list[str]]:
+    """{design_id: [reference design ids]} out of a predictor-format json.
+
+    The retrieval ablations ship as predictor training files rather than `reference_inf`: the
+    references sit in the `image` list as `.../<reference design id>/gt.png`, between the element
+    assets and the group assets. Only the IDS are taken -- the pictures are then loaded from
+    REFERENCE_ROOT exactly as the default set is, so an ablation changes WHICH references are shown
+    and nothing about how they are rendered.
+    """
+    out: dict[str, list[str]] = {}
+    for entry in json.load(open(path)):
+        did = entry["id"].split("__")[0]
+        ids = [x.rsplit("/", 2)[-2] for x in entry.get("image", []) if x.endswith("/gt.png")]
+        if ids:
+            out[did] = ids
+    return out
+
+
 def load_records(
     split: str,
     ids: list[str] | None = None,
     *,
     intention_map: dict[str, str] | None = None,
+    reference_json: str | None = None,
 ) -> dict[str, DesignRecord]:
     curated = json.load(open(os.path.join(CURATED_DIR, f"{split}_curated_final.json")))
     refs = {
         r["design_id"]: r["references"]
         for r in json.load(open(os.path.join(REFERENCE_DIR, split, f"reference_inf_{split}.json")))
     }
+    reference_fallbacks: list[str] = []
+    if reference_json:
+        # A design the override does not cover keeps its DEFAULT references rather than losing
+        # them. The ablation files are not always complete -- the aspect-ratio-filtered one has
+        # 2357 of the split's 2375, presumably because no candidate cleared the threshold -- so
+        # those designs are not part of the ablation and the run records which they were.
+        override = references_from_predictor_json(reference_json)
+        refs = {**refs, **override}
+        print(f"[refs] {reference_json}\n[refs] {len(override)} designs overridden")
     meta = _load_metadata()
     overrides = dict(intention_map or {})
 
@@ -118,6 +146,8 @@ def load_records(
         did = entry["id"].split("__")[0]
         if wanted is not None and did not in wanted:
             continue
+        if reference_json and did not in override:
+            reference_fallbacks.append(did)
         w, h = _canvas_from_conversation(entry)
         m = meta.get(did) or {}
         titles = {did: m.get("title") or ""}
@@ -146,6 +176,11 @@ def load_records(
     if wanted:
         for did in wanted - set(out):
             print(f"[design_data] {did} not in {split}_curated_final.json")
+    if reference_fallbacks:
+        print(f"[refs] {len(reference_fallbacks)} design(s) not in that file, "
+              f"kept their default references: {reference_fallbacks[:5]}"
+              f"{' ...' if len(reference_fallbacks) > 5 else ''}")
+    load_records.last_reference_fallbacks = list(reference_fallbacks)
     return out
 
 
