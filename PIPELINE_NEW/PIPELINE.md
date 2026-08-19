@@ -35,20 +35,12 @@ predictor 가 필요로 하는 버전이기 때문이다. 별도 프로세스·�
 불편은 없다. judge 는 OpenAI 프로토콜이라 `--judge-url` / `--judge-model` 만 바꾸면 외부 API 로
 교체된다.
 
-predictor 는 백엔드가 둘이다.
+predictor 는 Qwen3-VL-8B + LoRA 하나이고 좌표는 **픽셀**(`"left":216`)로 낸다
+(`predictor_session_qwen.py`).
 
-| | `qwen` (기본) | `llava` |
-|---|---|---|
-| 모델 | Qwen3-VL-8B + LoRA | LLaVA-Llama-3.1-8B + LoRA |
-| env | `jaeho_qwen` (transformers 5.3.0) | `e2d` (transformers 4.44.2) |
-| 좌표 | **픽셀** (`"left":216`) | **pos token** (`"left":"pos_40"`) |
-| 세션 | `predictor_session_qwen.py` | `predictor_session.py` |
-
-이 둘은 한 env 에 못 올린다 — `llava_llama.py` 의 `forward` 가 5.x 에서 사라진
-`return_dict`/`output_attentions` 를 `super().forward` 로 넘긴다.
-
-좌표 형식이 달라도 **파싱·렌더는 분기가 없다**. `parsing._clamp_pos` 가 숫자를 그대로 통과시키고
-`unmap_pos_tokens` 는 문자열에 `pos_` 가 없으면 no-op 이다.
+`parsing` 과 렌더는 아직 `pos_N` 토큰도 받는다 — 예전 LLaVA 백엔드가 그 형식이었고, 지금은
+**geometry 필드가 통째로 빠진 요소의 기본값**으로만 쓰인다(실측: 후보 230개에서 clamp 0건).
+숫자는 그대로 통과하므로 픽셀 예측에는 아무 영향이 없다.
 
 모델을 바꾸는 방법과 Qwen predictor 를 새로 붙일 때 맞춰야 하는 것들은 **`MODELS.md`** 에 있다.
 
@@ -87,7 +79,7 @@ planner 서버는 `--planner-gpu` 를 받아 별도 프로세스로 뜬다. plan
 연달아 돌릴 때는 매번 모델을 다시 로드하지 않아도 되므로 그 편이 빠르다.
 
 **`conda run` 을 쓰면 안 된다** — `--n` 을 자기 `--name` 의 약자로 읽고 죽는다. `conda activate`
-후 `python` 을 쓰거나 env 의 python 을 직접 부른다. `llava` 백엔드는 `e2d` 에서 돌린다.
+후 `python` 을 쓰거나 env 의 python 을 직접 부른다.
 
 ### planner 가 왜 아직 별도 프로세스인가
 
@@ -100,7 +92,6 @@ Qwen-VL-Series-Finetune 클론이 서로 달라서, **둘 다 최상위 `dataset
 | 플래그 | 기본값 | 설명 |
 |---|---|---|
 | `--n` | 3 | turn 당 predictor 샘플 수 |
-| `--predictor-backend` | qwen | `qwen` \| `llava` |
 | `--predictor-model` | 백엔드 기본값 | predictor 체크포인트. qwen 기본값은 `PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-1420` (→ `--order-mode group`) |
 | `--planner-gpu` / `--predictor-gpu` | 4 / 5 | 각각 planner 서버와 이 프로세스의 GPU |
 | `--planner-port` | 18010 | 자동 기동할 planner 서버 포트 |
@@ -601,7 +592,7 @@ $PY PIPELINE_NEW/dump_conversation.py --who predictor --run <run> --design <id> 
 ```
 
 `--who` 로 나눈 이유는 두 토크나이저가 각자의 env 에서만 로드되기 때문이었다. planner 와 predictor
-가 같은 env 로 합쳐진 지금은 llava 백엔드로 뽑을 때만 `e2d` 가 필요하다.
+가 같은 env 를 쓰는 지금은 남아 있을 이유가 없지만, 출력 형식이 서로 달라 그대로 두었다.
 그리고 `examples/pipeline_deck.pdf` 는 이 파이프라인을 실제 실행 산출물로 따라가는 17쪽 발표
 자료다 (`build_assets.py` → `build_deck.py` → `to_pdf.py` 로 다시 만들 수 있다).
 
@@ -620,12 +611,10 @@ planner 는 turn 마다 1561 → 4034 토큰, predictor 는 661 → 2216 토큰�
 4. `order` 의 의미는 **체크포인트마다 다르다** — 전역 z-rank(`--order-mode global`)이거나 group 내
    rank(`group`)이다. 어느 쪽이든 렌더 직전에 누적 문자열을 다시 정렬해야 하고, 모드를 잘못 고르면
    레이어만 틀린 그럴듯한 캔버스가 나온다. 위 「`--order-mode`」 참고.
-5. **predictor N 샘플은 `generate(num_return_sequences=N)` 한 번**으로 얻는다. 두 백엔드 모두
-   vision 인코딩과 prefill 이 1회로 끝난다. llava 는 이미지를 `inputs_embeds` 로 합친 뒤
-   `super().generate` 를 부르므로 출력이 **새 토큰만** 나오고(프롬프트 접두를 자르면 안 된다),
-   qwen 은 `input_ids` 로 생성하므로 `n_in` 만큼 잘라내야 한다.
+5. **predictor N 샘플은 `generate(num_return_sequences=N)` 한 번**으로 얻는다. vision 인코딩과
+   prefill 이 1회로 끝난다. `input_ids` 로 생성하므로 출력에서 `n_in` 만큼 잘라내야 한다.
 6. **`use_cache=True` 를 명시한다.** 체크포인트 `config.json` 이 `use_cache: false` 라 그대로 두면
-   KV 캐시 없이 O(n²) 로 디코딩된다(기존 `llava/infer/infer.py` 도 같은 문제를 갖고 있다).
+   KV 캐시 없이 O(n²) 로 디코딩된다.
 6.5 **qwen predictor 는 `collapse_image_token_runs` 를 직접 불러야 한다.** 학습이
    `--visual_pooling 64` 였고, 그 설정은 merger 출력을 64토큰으로 줄이는 것과 `<|image_pad|>` 런을
    같은 길이로 줄이는 것 **두 가지**를 한다. forward 패치는 앞쪽만 하므로 추론에서 뒤쪽을 빠뜨리면
@@ -679,9 +668,9 @@ planner 는 turn 마다 1561 → 4034 토큰, predictor 는 661 → 2216 토큰�
 
 ### 품질에 관한 참고
 
-- 그 `note.txt` 는 **llava 백엔드의 옛 체크포인트** 것이다 (`"multi turn 제대로 반영 안됨"`).
-  현재 기본값은 qwen `PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-1420` 이고 별개다. 그래도 turn 1 이후
-  품질이 기대에 못 미치면 파이프라인보다 체크포인트를 먼저 의심하는 편이 낫다.
+- 예전 체크포인트 옆의 `note.txt` 에 `"multi turn 제대로 반영 안됨"` 이라고 적혀 있었다. 현재
+  기본값(`PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-1420`)과는 별개지만, turn 1 이후 품질이 기대에
+  못 미치면 파이프라인보다 체크포인트를 먼저 의심하는 편이 낫다.
 - planner 는 학습 시 **GT 레이아웃으로 렌더한 캔버스**를 봤지만 추론 시에는 predictor 출력 캔버스를
   본다. 초반 turn 이 무너지면 그 뒤가 같이 무너질 수 있다. `log.json` 의 turn 별 role·group 크기를
   보면 열화가 보인다.

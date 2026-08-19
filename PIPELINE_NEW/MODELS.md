@@ -82,20 +82,18 @@ python PIPELINE_NEW/run_pipeline.py ... --planner-url http://127.0.0.1:18010
 
 ---
 
-## predictor 백엔드 두 가지
+## predictor
 
-| | `qwen` (기본) | `llava` |
-|---|---|---|
-| 모델 | Qwen3-VL-8B + LoRA | LLaVA-Llama-3.1-8B + LoRA |
-| env | `jaeho_qwen` (transformers 5.3.0) | `e2d` (transformers 4.44.2) |
-| 좌표 출력 | **픽셀** (`"left":216`) | **pos token** (`"left":"pos_40"`) |
-| 세션 | `predictor_session_qwen.py` | `predictor_session.py` |
+Qwen3-VL-8B + LoRA 하나다 (`predictor_session_qwen.py`, env `jaeho_qwen`). 좌표는 **픽셀**로 낸다
+(`"left":216`).
 
-두 env 를 합칠 수 없다. `llava_llama.py` 의 `forward` 가 `return_dict` / `output_attentions` 를
-`super().forward` 로 넘기는데 transformers 5.3.0 이 그 인자들을 없앴다.
+예전에는 LLaVA-Llama-3.1-8B 백엔드가 같이 있었고 좌표를 `pos_N` 토큰(0~223 양자화)으로 냈다.
+`transformers 5.3.0` 이 `llava_llama.py` 의 `forward` 가 넘기던 `return_dict` /
+`output_attentions` 를 없애서 한 env 에 올릴 수도 없었고, 지금은 쓰지 않으므로 제거했다.
 
-좌표 형식이 달라도 **파싱·렌더는 손댈 것이 없다**. `parsing._clamp_pos` 는 숫자를 그대로 통과시키고
-`unmap_pos_tokens` 는 문자열에 `pos_` 가 없으면 no-op 이다.
+`parsing` 과 렌더에는 `pos_N` 처리가 남아 있다. 픽셀 예측에는 no-op 이고
+(`_clamp_pos` 가 숫자를 그대로 통과시킨다), **geometry 필드가 통째로 빠진 요소의 기본값**으로만
+쓰인다. 옛 실행 산출물을 다시 읽을 때도 필요하다.
 
 ---
 
