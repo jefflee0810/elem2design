@@ -232,11 +232,7 @@ def result_html(case, row, decision, prompt_text, edited_png, base_png) -> str:
     compare = ""
     if edited_png:
         shots = [(base_png, f"candidate {row['choice']} as predicted"),
-                 (edited_png, "after the edits, as the predictor will see it (group order)")]
-        # A z move across a turn boundary cannot be expressed in group-local ranks, so the two
-        # pictures differ and the judge should be shown both rather than only the flattened one.
-        if row.get("edited_global_png"):
-            shots.append((row["edited_global_png"], "what the judge asked for (global order)"))
+                 (edited_png, "after the judge's edits")]
         compare = ("<h2>before / after the edit</h2><div class='big'>" + "".join(
             f"<figure><img src='/img?p={urllib.parse.quote(png)}'>"
             f"<figcaption>{esc(cap)}</figcaption></figure>" for png, cap in shots) + "</div>")
@@ -251,13 +247,15 @@ def result_html(case, row, decision, prompt_text, edited_png, base_png) -> str:
                             key=lambda k: z["global_order"][k]))
         bad = ""
         if z["unreachable"]:
-            items = ", ".join(f"element {i} asked for global {d['asked']} but group order can only "
-                              f"reach {d['got']}" for i, d in z["unreachable"].items())
-            bad = (f"<p class='bad'>group-local order cannot express this move: {esc(items)}. "
-                   f"The predictor will be re-prompted with the closest it can represent; the "
-                   f"global picture above is what the judge actually asked for.</p>")
-        zo = (f"<h2>z-order <span class='muted'>moved {z['moved']}, "
-              f"group matches global: {z['group_matches_global']}</span></h2>{bad}"
+            items = ", ".join(f"element {i} (global {d['asked']}, group rank puts it at {d['got']})"
+                              for i, d in z["unreachable"].items())
+            # The picture above is drawn from the global ranks, so it is right either way. This is
+            # only about the group-local numbers the predictor is re-prompted with.
+            bad = (f"<p class='muted'>the render above follows the global order exactly. These "
+                   f"elements moved past an element from an earlier turn, which a rank within a "
+                   f"group cannot encode, so the numbers the predictor reads differ: {esc(items)}."
+                   f"</p>")
+        zo = (f"<h2>z-order <span class='muted'>moved {z['moved']}</span></h2>{bad}"
               f"<table><tr><th>element</th><th>global before</th><th>global after</th>"
               f"<th>group after</th></tr>{rows}</table>")
 

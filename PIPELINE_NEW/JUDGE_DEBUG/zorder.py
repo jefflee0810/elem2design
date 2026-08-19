@@ -8,18 +8,25 @@ the judge: `order: 0` on a title says nothing about whether the title is above o
 placed two turns ago, and diagnosing "hidden by another element" is exactly what the judge is asked
 to do. So the judge sees design-global ranks and edits those, and the result is translated back.
 
-THE BAND CONSTRAINT
+READING IS EXACT, WRITING IS NOT
 
+group -> global loses nothing: a global rank is just the position of an element in the sequence
+group mode already draws, so (turn, group rank) determines it uniquely. That is the direction the
+prompt uses, and it is always safe.
+
+global -> group is the lossy one, and only matters for the numbers, never for the picture.
 `reorder_elements_by_order` sorts inside each turn chunk and stacks the chunks in turn order, so a
-turn's elements occupy a CONTIGUOUS band of global z and bands never interleave. Group-local
-numbering therefore cannot express a move across a band -- measured on
-qwen3_vl_pixle_intra_group_H_fix_wrap_retrieve_1st (298 turns, 822 elements), an element reaches on
+turn's elements occupy a CONTIGUOUS band of global z and bands never interleave -- a rank within a
+group cannot say "draw this before an element from an earlier turn". Measured on
+qwen3_vl_pixle_intra_group_H_fix_wrap_retrieve_1st (298 turns, 822 elements): an element reaches on
 average 16.3% of its design's z positions without leaving its band, and 38% of turns hold a single
-element, whose group order is always 0 and so cannot move at all.
+element, whose group rank is always 0.
 
-Rather than let those edits vanish, `apply` reports them: `unreachable` lists the elements whose
-requested global position group-local numbering cannot reproduce. Render the global result in
-GLOBAL mode to show the judge what it asked for; hand the group-local result to the predictor.
+So the picture is always drawn from the global ranks in GLOBAL mode, which honours any move -- and
+with nothing edited it renders identically to group mode (checked pixel for pixel on 60
+candidates), so it is a generalisation rather than a special case. `group_order` exists only for
+the predictor, which was trained to read and write ranks within a group, and `unreachable` names
+the elements whose group rank cannot encode the move that the render nonetheless shows.
 """
 from __future__ import annotations
 

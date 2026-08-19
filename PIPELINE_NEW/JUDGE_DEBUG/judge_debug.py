@@ -230,27 +230,28 @@ def run_case(case, template, backend, out_dir, *, order_mode=None, do_render=Tru
         edited_text, applied = actions.apply_edits(base_text, field_edits)
 
     prev_chunks = actions.previous_chunks(case)
-    zresult, global_png = None, None
-    if moves:
-        bands = zorder.bands_for(case, edited_text)
-        zresult = zorder.apply(bands, moves)
-        # what the predictor gets: the same elements, renumbered back to ranks within their group
-        edited_text = zorder.renumber(edited_text, zresult["group_order"])
-        prev_chunks = [zorder.renumber(c, zresult["group_order"]) for c in prev_chunks]
-        if do_render:
-            # what the judge asked for: global ranks, drawn in global mode, so a move across a
-            # turn boundary is actually visible instead of being flattened back into its band
-            gchunks = [zorder.renumber(c, zresult["global_order"]) for c in prev_chunks]
-            gchunks.append(zorder.renumber(edited_text, zresult["global_order"]))
-            global_png = actions.render_chunks(case, gchunks,
-                                               os.path.join(cdir, "edited_global.png"),
-                                               order_mode="global")
+    bands = zorder.bands_for(case, edited_text)
+    zresult = zorder.apply(bands, moves) if moves else None
+    gmap = zresult["global_order"] if moves else zorder.global_map(bands)
+
+    # THE PICTURE IS ALWAYS DRAWN FROM GLOBAL RANKS, IN GLOBAL MODE.
+    # Not a special case for edited z: a global rank IS the position of an element in the
+    # group-mode draw sequence, so with nothing edited the two modes render identically (checked
+    # pixel for pixel on 60 candidates). With an order edit it is the only mode that can show a
+    # move past an element from an earlier turn, so there is no reason to keep two pictures.
+    shown_chunks = [zorder.renumber(c, gmap) for c in prev_chunks + [edited_text]]
+
+    # The predictor keeps its own numbering -- `order` as a rank within the group is what the
+    # checkpoint was trained to read and write.
+    pred_chunks = ([zorder.renumber(c, zresult["group_order"]) for c in prev_chunks] if moves
+                   else prev_chunks)
+    pred_text = zorder.renumber(edited_text, zresult["group_order"]) if moves else edited_text
 
     rendered = None
     if do_render and (edited_text.strip() != base_text.strip() or moves):
-        rendered = actions.render_chunks(case, prev_chunks + [edited_text],
+        rendered = actions.render_chunks(case, shown_chunks,
                                          os.path.join(cdir, "edited.png"),
-                                         order_mode=order_mode)
+                                         order_mode="global")
 
     row = {
         "case": case.label,
@@ -274,10 +275,10 @@ def run_case(case, template, backend, out_dir, *, order_mode=None, do_render=Tru
         "plan_patch": decision["plan"],
         "edited": bool(rendered),
         "edited_png": rendered,
-        "edited_global_png": global_png,
         "order_moves": moves or None,
-        # the global ranks the judge asked for, the group ranks the predictor will be given, and
-        # any element the bands cannot put where it was asked to go
+        # the global ranks the judge asked for (what the picture shows) and the group ranks the
+        # predictor is given; `unreachable` marks elements whose group rank cannot encode the move,
+        # which affects only those numbers, never the render
         "zorder": zresult,
         "chosen_png": case.candidates[chosen].png,
         **{k: v for k, v in info.items() if k in ("backend", "model", "seconds", "error",
@@ -295,12 +296,13 @@ def run_case(case, template, backend, out_dir, *, order_mode=None, do_render=Tru
                                         temperature=retry_temperature,
                                         out_dir=os.path.join(cdir, "retry"),
                                         order_mode=order_mode,
-                                        history=prev_chunks if moves else None)
+                                        history=pred_chunks if moves else None,
+                                        history_render=shown_chunks[:-1] if moves else None)
     with open(os.path.join(cdir, "decision.json"), "w", encoding="utf-8") as fh:
         json.dump({**row, "raw": raw, "edits": decision["edits"]}, fh, ensure_ascii=False, indent=2)
-    if edited_text.strip() != base_text.strip():
+    if pred_text.strip() != base_text.strip():
         with open(os.path.join(cdir, "edited.txt"), "w", encoding="utf-8") as fh:
-            fh.write(edited_text)
+            fh.write(pred_text)
     return row
 
 

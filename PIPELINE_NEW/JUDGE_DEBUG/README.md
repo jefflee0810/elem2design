@@ -187,25 +187,27 @@ predictor 가 쓰는 `order` 는 **group 안의 rank** 라 매 turn 0 부터 다
 시킨다. 그래서 프롬프트에 들어가는 모든 element JSON 은 **디자인 전역 z rank** 로 다시 매겨진다
 (0 = 맨 뒤). 이미 global 로 예측하는 run 은 그대로 둔다 (`run_config.json` 의 `order_mode` 로 판단).
 
-judge 가 `order` 를 고치면 그건 **그 위치로 이동**이고, 나머지는 자동으로 한 칸씩 밀린다. 그 결과를
-두 가지로 되돌린다:
+**읽는 방향(group → global)은 무손실이다.** global rank 는 group 모드가 이미 그리는 순서에서의
+위치일 뿐이라 (turn, group rank) 로 유일하게 정해진다. 프롬프트에 넣는 건 항상 안전하다.
 
-| | 무엇을 위한 것 | 어떻게 렌더 |
-|---|---|---|
-| **group order** | predictor 재요청 (학습된 형식) | `--order-mode` 그대로 |
-| **global order** | judge 에게 보여줄 "요청한 그림" | GLOBAL 모드 |
+judge 가 `order` 를 고치면 그건 **그 위치로 이동**이고 나머지는 자동으로 한 칸씩 밀린다.
+**렌더는 언제나 새 global order 로, GLOBAL 모드로 다시 그린다.** 특수 처리가 아니라 상위 호환이다 —
+아무것도 안 고쳤을 때 group 모드 렌더와 **픽셀 단위로 동일**한 것을 60 개 후보로 확인했다. 그래서
+judge 가 요청한 이동은 turn 을 넘든 말든 그림에 그대로 나온다.
 
-**둘이 갈라지는 이유가 있다.** group 모드 렌더러는 각 turn chunk 안에서만 정렬하고 chunk 를 turn
-순서로 쌓는다. 즉 한 turn 의 element 들은 global z 에서 **연속된 band** 를 차지하고 band 끼리 절대
-섞이지 않는다. 그래서 band 를 넘는 이동은 group order 로 **표현할 수 없다.** 실측
+`group_order` 는 **predictor 를 위해서만** 따로 뽑는다. 학습된 형식이 group 내 rank 이기 때문이다.
+
+**여기 한 군데만 손실이 있다.** group 모드 렌더러는 각 turn chunk 안에서만 정렬하고 chunk 를 turn
+순서로 쌓아서, 한 turn 의 element 들은 global z 에서 **연속된 band** 를 차지한다. 즉 group 내 rank
+로는 "이전 turn 의 element 보다 먼저 그려라" 를 말할 수 없다. 실측
 (`..._retrieve_1st_temp_1.0`, 298 turns / 822 elements):
 
-- element 1 개짜리 turn 이 **113/298 (38%)** — group order 가 늘 0 이라 어떤 order edit 도 no-op
+- element 1 개짜리 turn 이 **113/298 (38%)** — group rank 가 늘 0
 - band 를 안 벗어나고 갈 수 있는 z 위치가 **평균 16.3%** (중앙값 11.1%)
 
-표현 못 하는 이동은 조용히 사라지게 두지 않고 `zorder.unreachable` 에 `{element: {asked, got}}` 로
-남기고 브라우저에 빨간 줄로 띄운다. 그림도 두 장 다 보여준다 — predictor 가 받을 group 렌더와
-judge 가 실제로 요청한 global 렌더.
+이건 **그림이 아니라 숫자에만** 해당한다. 그림은 global 로 그리니까 항상 맞다. 다만 그 경우
+predictor 가 읽는 group rank 가 그 이동을 담지 못하므로 `zorder.unreachable` 에
+`{element: {asked, got}}` 로 남기고 브라우저에 회색 주석으로 띄운다.
 
 order edit 은 **이전 turn 에 놓인 element 에도** 걸 수 있다 (프롬프트가 그렇게 허용한다). 그 경우
 이전 turn 들의 group order 도 다시 매겨져서, `retry_with_feedback` 이 predictor 를 다시 부를 때
