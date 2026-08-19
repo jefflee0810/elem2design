@@ -39,12 +39,18 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import renderer_env  # noqa: E402,F401  -- pin flags before opencole is imported
 
 import actions  # noqa: E402
-import backends  # noqa: E402
+import backends
+import zorder  # noqa: E402
 import cases as cases_mod  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPT_DIR = os.path.join(HERE, "prompts")
-DEFAULT_RUN = "/data/jaeho/jaeho/RESULTS/PIPELINE_TEST/qwen3_vl_pixel"
+# A group-order run: the lab's retry uses a group-order predictor, so the cases it replays have to
+# be predicted under the same meaning of `order` -- otherwise the replayed turns and the resampled
+# one disagree about what the number means. (`_CKPT1420_partial` is the first 75 designs of the
+# temp-1.0 setting, kept when the ablation was restarted on checkpoint-2556.)
+DEFAULT_RUN = ("/data/jaeho/jaeho/RESULTS/PIPELINE_TEST/"
+               "qwen3_vl_pixle_intra_group_H_fix_wrap_retrieve_1st_temp_1.0_CKPT1420_partial")
 MARKER = re.compile(r"<image:([^>]+)>")
 
 
@@ -62,7 +68,8 @@ def render_template(template: str, values: dict) -> str:
     return out
 
 
-def build_prompt(case, template: str, *, with_previous: bool = True) -> tuple[str, list[str]]:
+def build_prompt(case, template: str, *, with_previous: bool = True,
+                 global_order: bool | None = None) -> tuple[str, list[str]]:
     """(prompt text, image paths in the order the text asks for them).
 
     Pictures can be requested two ways and both end up bound by NAME, never by position:
@@ -79,6 +86,16 @@ def build_prompt(case, template: str, *, with_previous: bool = True) -> tuple[st
     candidates that do not exist are removed rather than left with a slot and no picture.
     """
     registry: dict[str, str] = {}
+
+    # The predictor numbers `order` within a group, restarting at 0 each turn, which tells the
+    # judge nothing about what is above what across the design -- and "hidden by another element"
+    # is precisely what it is asked to diagnose. So every element JSON in the prompt is renumbered
+    # to design-global z. Runs that already predict global order are left alone.
+    if global_order is None:
+        global_order = zorder.is_group_run(case.run)
+
+    def as_shown(text, band):
+        return zorder.globalise(case, text, band=band) if global_order else text
 
     prev_block = ""
     if with_previous and case.previous_canvas:
@@ -130,17 +147,20 @@ def build_prompt(case, template: str, *, with_previous: bool = True) -> tuple[st
         "current_group_element_lines": case.element_lines(case.target_ids),
         "previous_element_lines": (case.element_lines(case.previous_element_ids())
                                    or "(nothing placed yet)"),
-        "previous_predictions": case.previous_accepted() or "(nothing placed yet)",
+        "previous_predictions": (as_shown(case.previous_accepted(), "previous")
+                                 or "(nothing placed yet)"),
         "candidate_block": "\n".join(blocks),
-        "candidate_elements": case.candidate_text_block(),
-        "accepted_elements": case.accepted_text.strip(),
+        "candidate_elements": "\n\n".join(
+            f"[CANDIDATE {c.k} ELEMENTS]\n{as_shown(c.text.strip(), 'current')}"
+            for c in case.candidates),
+        "accepted_elements": as_shown(case.accepted_text.strip(), "current"),
         "group_assets_block": assets_block,
         "previous_canvas_block": prev_block,
         "n_candidates": len(case.candidates),
         "max_candidate": len(case.candidates) - 1,
     }
     for c in case.candidates:
-        values[f"candidate_{c.k}_prediction"] = c.text.strip()
+        values[f"candidate_{c.k}_prediction"] = as_shown(c.text.strip(), "current")
 
     text = render_template(text, values)
 
@@ -200,14 +220,37 @@ def run_case(case, template, backend, out_dir, *, order_mode=None, do_render=Tru
 
     chosen = decision["choice"]
     base_text = case.candidates[chosen].text
+
+    # `order` arrives in the judge's numbering (design-global) and every other field in the
+    # element's own, so they are applied separately: fields merge in place, z is a renumbering of
+    # the whole design.
+    field_edits, moves = actions.split_order_edits(decision["edits"])
     edited_text, applied = (base_text, [])
-    if decision["edits"]:
-        edited_text, applied = actions.apply_edits(base_text, decision["edits"])
+    if field_edits:
+        edited_text, applied = actions.apply_edits(base_text, field_edits)
+
+    prev_chunks = actions.previous_chunks(case)
+    zresult, global_png = None, None
+    if moves:
+        bands = zorder.bands_for(case, edited_text)
+        zresult = zorder.apply(bands, moves)
+        # what the predictor gets: the same elements, renumbered back to ranks within their group
+        edited_text = zorder.renumber(edited_text, zresult["group_order"])
+        prev_chunks = [zorder.renumber(c, zresult["group_order"]) for c in prev_chunks]
+        if do_render:
+            # what the judge asked for: global ranks, drawn in global mode, so a move across a
+            # turn boundary is actually visible instead of being flattened back into its band
+            gchunks = [zorder.renumber(c, zresult["global_order"]) for c in prev_chunks]
+            gchunks.append(zorder.renumber(edited_text, zresult["global_order"]))
+            global_png = actions.render_chunks(case, gchunks,
+                                               os.path.join(cdir, "edited_global.png"),
+                                               order_mode="global")
 
     rendered = None
-    if do_render and edited_text.strip() != base_text.strip():
-        rendered = actions.render(case, edited_text, os.path.join(cdir, "edited.png"),
-                                  order_mode=order_mode)
+    if do_render and (edited_text.strip() != base_text.strip() or moves):
+        rendered = actions.render_chunks(case, prev_chunks + [edited_text],
+                                         os.path.join(cdir, "edited.png"),
+                                         order_mode=order_mode)
 
     row = {
         "case": case.label,
@@ -231,6 +274,11 @@ def run_case(case, template, backend, out_dir, *, order_mode=None, do_render=Tru
         "plan_patch": decision["plan"],
         "edited": bool(rendered),
         "edited_png": rendered,
+        "edited_global_png": global_png,
+        "order_moves": moves or None,
+        # the global ranks the judge asked for, the group ranks the predictor will be given, and
+        # any element the bands cannot put where it was asked to go
+        "zorder": zresult,
         "chosen_png": case.candidates[chosen].png,
         **{k: v for k, v in info.items() if k in ("backend", "model", "seconds", "error",
                                                   "finish_reason", "dropped_fields")},
@@ -246,7 +294,8 @@ def run_case(case, template, backend, out_dir, *, order_mode=None, do_render=Tru
         row["retry"] = retry_runner.run(case, instruction, n=retry_n,
                                         temperature=retry_temperature,
                                         out_dir=os.path.join(cdir, "retry"),
-                                        order_mode=order_mode)
+                                        order_mode=order_mode,
+                                        history=prev_chunks if moves else None)
     with open(os.path.join(cdir, "decision.json"), "w", encoding="utf-8") as fh:
         json.dump({**row, "raw": raw, "edits": decision["edits"]}, fh, ensure_ascii=False, indent=2)
     if edited_text.strip() != base_text.strip():

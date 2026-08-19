@@ -133,11 +133,29 @@ def elements_of(text: str) -> list[dict]:
     return out
 
 
+def split_order_edits(edits: list[dict]) -> tuple[list[dict], dict[int, int]]:
+    """(edits to merge as fields, {element: requested global z}).
+
+    `order` is pulled out because it is not a per-element field like the others: moving one element
+    in z renumbers every element after it, and the prompt lets the judge move elements placed in
+    earlier turns as well. `zorder` does that; `apply_edits` handles the rest.
+    """
+    fields, moves = [], {}
+    for e in edits:
+        rest = {k: v for k, v in e.items() if k != "order"}
+        if isinstance(e.get("order"), int):
+            moves[e["index"]] = e["order"]
+        if len(rest) > 1:            # more than just `index`
+            fields.append(rest)
+    return fields, moves
+
+
 def apply_edits(candidate_text: str, edits: list[dict], *, allowed=EDITABLE) -> tuple[str, list]:
     """Merge partial edits into the candidate's elements. Returns (new text, applied log).
 
     Only fields in `allowed` are taken, and only for indices the candidate already has -- a judge
-    is correcting this group's placement, not inventing elements or renaming text.
+    is correcting this group's placement, not inventing elements or renaming text. `order` is the
+    exception and is handled by `zorder` instead; see `split_order_edits`.
     """
     els = elements_of(candidate_text)
     by_index = {e["index"]: e for e in els}
@@ -196,6 +214,37 @@ def accumulated_before(case) -> str:
         if os.path.exists(p):
             acc += chunk(open(p, encoding="utf-8").read())
     return acc
+
+
+def render_chunks(case, chunks: list[str], out_path: str, *,
+                  order_mode: str | None = None) -> str | None:
+    """Render an explicit list of per-turn outputs. None on failure.
+
+    `render` replays the run's own earlier turns; this takes them as arguments, which is what a
+    global re-render needs -- moving an element in global z renumbers elements in earlier turns
+    too, so those chunks are not the ones on disk any more.
+    """
+    from common.render_util import chunk, render_prediction
+
+    rec = _record(case)
+    if rec is None:
+        return None
+    img = render_prediction("".join(chunk(c) for c in chunks), rec, order_mode=order_mode)
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    img.save(out_path)
+    return out_path
+
+
+def previous_chunks(case) -> list[str]:
+    """The run's committed output for each turn before this one, one string per turn."""
+    ddir = os.path.join(case.run, case.dirname)
+    turns = sorted(t for t in os.listdir(ddir) if t.startswith("turn_"))
+    out = []
+    for t in turns[: case.turn_index]:
+        p = os.path.join(ddir, t, "accepted.txt")
+        if os.path.exists(p):
+            out.append(open(p, encoding="utf-8").read())
+    return out
 
 
 def render(case, turn_text: str, out_path: str, *, order_mode: str | None = None) -> str | None:

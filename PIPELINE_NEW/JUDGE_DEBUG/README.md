@@ -179,6 +179,38 @@ reasoning 계열은 기본값(1)만 받는데, 어느 모델이 그런지는 모
 `plan` 패치는 지금은 기록만 한다 — plan 을 바꾸면 predictor 를 다시 돌려야 해서, 어디까지 갈지
 정하신 뒤에 연결하는 게 맞다.
 
+### `order` 는 judge 에게 global 로 간다
+
+predictor 가 쓰는 `order` 는 **group 안의 rank** 라 매 turn 0 부터 다시 시작한다. judge 에게는 이게
+쓸모가 없다 — 제목의 `order: 0` 이 두 turn 전에 놓인 사진보다 위인지 아래인지 아무것도 말해주지
+않는데, 정작 프롬프트는 "hidden by another element → likely an `order` problem" 을 진단하라고
+시킨다. 그래서 프롬프트에 들어가는 모든 element JSON 은 **디자인 전역 z rank** 로 다시 매겨진다
+(0 = 맨 뒤). 이미 global 로 예측하는 run 은 그대로 둔다 (`run_config.json` 의 `order_mode` 로 판단).
+
+judge 가 `order` 를 고치면 그건 **그 위치로 이동**이고, 나머지는 자동으로 한 칸씩 밀린다. 그 결과를
+두 가지로 되돌린다:
+
+| | 무엇을 위한 것 | 어떻게 렌더 |
+|---|---|---|
+| **group order** | predictor 재요청 (학습된 형식) | `--order-mode` 그대로 |
+| **global order** | judge 에게 보여줄 "요청한 그림" | GLOBAL 모드 |
+
+**둘이 갈라지는 이유가 있다.** group 모드 렌더러는 각 turn chunk 안에서만 정렬하고 chunk 를 turn
+순서로 쌓는다. 즉 한 turn 의 element 들은 global z 에서 **연속된 band** 를 차지하고 band 끼리 절대
+섞이지 않는다. 그래서 band 를 넘는 이동은 group order 로 **표현할 수 없다.** 실측
+(`..._retrieve_1st_temp_1.0`, 298 turns / 822 elements):
+
+- element 1 개짜리 turn 이 **113/298 (38%)** — group order 가 늘 0 이라 어떤 order edit 도 no-op
+- band 를 안 벗어나고 갈 수 있는 z 위치가 **평균 16.3%** (중앙값 11.1%)
+
+표현 못 하는 이동은 조용히 사라지게 두지 않고 `zorder.unreachable` 에 `{element: {asked, got}}` 로
+남기고 브라우저에 빨간 줄로 띄운다. 그림도 두 장 다 보여준다 — predictor 가 받을 group 렌더와
+judge 가 실제로 요청한 global 렌더.
+
+order edit 은 **이전 turn 에 놓인 element 에도** 걸 수 있다 (프롬프트가 그렇게 허용한다). 그 경우
+이전 turn 들의 group order 도 다시 매겨져서, `retry_with_feedback` 이 predictor 를 다시 부를 때
+디스크의 `accepted.txt` 가 아니라 **다시 매긴 대화**로 재생한다.
+
 ### `retry_with_feedback` — predictor 를 실제로 다시 돌린다
 
 `06_choose_and_refine_full_context.txt` 는 네 번째 선택지를 준다: **plan 은 맞았는데 predictor 가
@@ -201,7 +233,7 @@ predictor 를 다시 돌린다.
 python PIPELINE_NEW/JUDGE_DEBUG/serve_judge_debug.py --retry-gpu 5
 ```
 
-**predictor 가 받는 것은 처음과 똑같다.** 앞 turn 들은 그 실행의 `accepted.txt` / `canvas.png` 로
+**predictor 가 받는 것은 처음과 똑같다** (order edit 이 걸리면 다시 매긴 order 만 반영된다)**.** 앞 turn 들은 그 실행의 `accepted.txt` / `canvas.png` 로
 재생되므로 대화도 이미지도 동일하고, 이번 turn 의 `layout_instruction` 한 줄만 다르다. 그래야 결과가
 달라졌을 때 그게 instruction 때문이라고 말할 수 있다. (검증: 재구성한 프롬프트를 원래
 `predictor_prompt.txt` 와 비교하면 instruction 을 되돌려 놓았을 때 **완전히 일치**하고, 원래 예측을

@@ -231,11 +231,35 @@ def result_html(case, row, decision, prompt_text, edited_png, base_png) -> str:
 
     compare = ""
     if edited_png:
-        compare = ("<h2>before / after the edit</h2><div class='big'>"
-                   f"<figure><img src='/img?p={urllib.parse.quote(base_png)}'>"
-                   f"<figcaption>candidate {row['choice']} as predicted</figcaption></figure>"
-                   f"<figure><img src='/img?p={urllib.parse.quote(edited_png)}'>"
-                   f"<figcaption>after the judge's edits</figcaption></figure></div>")
+        shots = [(base_png, f"candidate {row['choice']} as predicted"),
+                 (edited_png, "after the edits, as the predictor will see it (group order)")]
+        # A z move across a turn boundary cannot be expressed in group-local ranks, so the two
+        # pictures differ and the judge should be shown both rather than only the flattened one.
+        if row.get("edited_global_png"):
+            shots.append((row["edited_global_png"], "what the judge asked for (global order)"))
+        compare = ("<h2>before / after the edit</h2><div class='big'>" + "".join(
+            f"<figure><img src='/img?p={urllib.parse.quote(png)}'>"
+            f"<figcaption>{esc(cap)}</figcaption></figure>" for png, cap in shots) + "</div>")
+
+    zo = ""
+    if row.get("zorder"):
+        z = row["zorder"]
+        rows = "".join(
+            f"<tr><td>{i}</td><td>{z['global_order_before'].get(i)}</td>"
+            f"<td>{z['global_order'].get(i)}</td><td>{z['group_order'].get(i)}</td></tr>"
+            for i in sorted(set(z["global_order"]),
+                            key=lambda k: z["global_order"][k]))
+        bad = ""
+        if z["unreachable"]:
+            items = ", ".join(f"element {i} asked for global {d['asked']} but group order can only "
+                              f"reach {d['got']}" for i, d in z["unreachable"].items())
+            bad = (f"<p class='bad'>group-local order cannot express this move: {esc(items)}. "
+                   f"The predictor will be re-prompted with the closest it can represent; the "
+                   f"global picture above is what the judge actually asked for.</p>")
+        zo = (f"<h2>z-order <span class='muted'>moved {z['moved']}, "
+              f"group matches global: {z['group_matches_global']}</span></h2>{bad}"
+              f"<table><tr><th>element</th><th>global before</th><th>global after</th>"
+              f"<th>group after</th></tr>{rows}</table>")
 
     plan_patch = (f"<h2>plan patch</h2><pre>{esc(json.dumps(row['plan_patch'], ensure_ascii=False, indent=2))}</pre>"
                   if row["plan_patch"] else "")
@@ -249,7 +273,9 @@ def result_html(case, row, decision, prompt_text, edited_png, base_png) -> str:
             f"<pre>{esc(txt[:280])}</pre></div>"
             for k, (png, txt) in enumerate(zip(rt["renders"], rt["texts"])) if png)
         warn = (f"<p class='bad'>{esc(rt['checkpoint_mismatch'])}</p>"
-                if rt.get("checkpoint_mismatch") else "")
+                if rt.get("checkpoint_mismatch") else
+                f"<p class='muted'>{esc(rt['checkpoint_note'])}</p>"
+                if rt.get("checkpoint_note") else "")
         retry = (warn + f"<h2>predictor re-run <span class='muted'>{len(rt['renders'])} samples, "
                  f"temperature {rt['temperature']}</span></h2>"
                  f"<p class='muted'>instruction before</p><pre>{esc(rt['layout_instruction_before'])}</pre>"
@@ -269,7 +295,7 @@ def result_html(case, row, decision, prompt_text, edited_png, base_png) -> str:
   {esc(row.get('tokens') or '')} tok</span></h2>
 <p>{esc(row['reason'])}</p>
 <div class='grid'>{cands}</div>
-{edits}{compare}{plan_patch}{retry}
+{edits}{compare}{zo}{plan_patch}{retry}
 <h2>plan</h2><pre>{esc(json.dumps(case.plan, ensure_ascii=False, indent=2))}</pre>
 <h2>raw reply</h2><pre>{esc(decision['raw'][:4000])}</pre>
 <details><summary class='muted'>prompt sent ({len(prompt_text)} chars)</summary>

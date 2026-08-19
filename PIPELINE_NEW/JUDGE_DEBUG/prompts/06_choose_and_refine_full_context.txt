@@ -120,6 +120,11 @@ The prediction metadata helps determine WHY it happened.
 
 Use bbox, order, and text color only after observing the visual problem.
 
+`order` is the stacking order for the WHOLE design: 0 is drawn first (furthest
+back) and the highest number is drawn last (in front of everything). The numbers
+are unique across every element shown to you, placed and current, so comparing
+two elements' `order` tells you directly which one covers the other.
+
 Examples:
 - Good position but hidden by another element → likely an `order` problem.
 - Good text position but unreadable because its color blends into the background
@@ -152,6 +157,11 @@ by changing ONLY:
 
 Order edits may involve both previously placed elements and current-group
 elements.
+
+An `order` edit MOVES the element to that position in the design-wide stack:
+give the `order` value you want it to end up at, and every other element shifts
+to make room. Do not renumber the others yourself -- one edit per element you
+want to move is enough.
 
 Use prediction metadata to determine the required concrete values.
 

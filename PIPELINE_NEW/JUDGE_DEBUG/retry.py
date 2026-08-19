@@ -58,8 +58,13 @@ class RetryRunner:
         self.model_path = model_path or DEFAULT_MODEL
         self.proc, self.model = load_predictor(self.model_path, device=device)
 
-    def _session(self, case):
-        """A session whose history is this run's, up to but not including `case.turn`."""
+    def _session(self, case, history=None):
+        """A session whose history is this run's, up to but not including `case.turn`.
+
+        `history` replaces the committed turns with rewritten ones -- a judge that moves an element
+        in z renumbers elements placed in earlier turns, and the predictor has to be re-prompted
+        with those new numbers, not the ones still on disk.
+        """
         from common import design_data
         from predictor_session import QwenPredictorSession
 
@@ -69,37 +74,50 @@ class RetryRunner:
 
         ddir = os.path.join(case.run, case.dirname)
         turns = sorted(t for t in os.listdir(ddir) if t.startswith("turn_"))
-        for t in turns[: case.turn_index]:
+        for k, t in enumerate(turns[: case.turn_index]):
             plan = _plan_of(case.run, case.dirname, t)
-            accepted = open(os.path.join(ddir, t, "accepted.txt"), encoding="utf-8").read()
+            accepted = (history[k] if history and k < len(history)
+                        else open(os.path.join(ddir, t, "accepted.txt"), encoding="utf-8").read())
             canvas = os.path.join(ddir, t, "canvas.png")
             sess.replay(plan, plan.get("elements") or [], accepted, canvas)
         return sess, record
 
-    def _mismatch(self, run: str) -> str:
-        """Warn when the retry model is not the one that produced the turns being replayed.
+    def _mismatch(self, run: str) -> tuple[str, str]:
+        """(blocking warning, harmless note) about replaying another checkpoint's turns.
 
-        The replayed history and the resampled turn would then come from different checkpoints,
-        and `order` in particular means different things across them -- a difference in the output
-        would say as much about the swap as about the instruction.
+        What matters is not the checkpoint but the training run behind it, because that is what
+        fixes the meaning of `order`. Two checkpoints of the same run agree on it, so replaying one
+        and resampling with the other is fine and only worth a note. Checkpoints from different
+        training runs do not, and then a difference in the output says as much about the swap as
+        about the instruction.
         """
         theirs = run_predictor(run)
         if not theirs or os.path.normpath(theirs) == os.path.normpath(self.model_path):
-            return ""
-        msg = (f"this run was predicted by {theirs}, the retry uses {self.model_path}; "
-               f"the replayed turns and the new one come from different checkpoints")
+            return "", ""
+        train_a = os.path.basename(os.path.dirname(os.path.normpath(theirs)))
+        train_b = os.path.basename(os.path.dirname(os.path.normpath(self.model_path)))
+        if train_a == train_b:
+            note = (f"replaying {os.path.basename(theirs)} with "
+                    f"{os.path.basename(self.model_path)} -- same training run ({train_a}), so "
+                    f"`order` means the same thing in both")
+            print(f"[retry] {note}")
+            return "", note
+        msg = (f"this run was predicted by {train_a}/{os.path.basename(theirs)}, the retry uses "
+               f"{train_b}/{os.path.basename(self.model_path)}; different training runs disagree "
+               f"about what `order` means")
         print(f"[retry] WARNING: {msg}")
-        return msg
+        return msg, ""
 
     def run(self, case, layout_instruction: str, *, n: int = 5, temperature: float = 1.0,
-            top_p: float = 0.95, out_dir: str | None = None, order_mode: str | None = None):
+            top_p: float = 0.95, out_dir: str | None = None, order_mode: str | None = None,
+            history: list[str] | None = None):
         """Sample this turn again under a new instruction. Returns the candidates and renders."""
         plan = dict(case.plan)
         before = plan.get("layout_instruction", "")
         plan["layout_instruction"] = layout_instruction
 
-        mismatch = self._mismatch(case.run)
-        sess, record = self._session(case)
+        mismatch, ckpt_note = self._mismatch(case.run)
+        sess, record = self._session(case, history)
         cands, _prompt, _images = sess.sample(plan, case.target_ids, n=n,
                                               temperature=temperature, top_p=top_p)
 
@@ -115,7 +133,9 @@ class RetryRunner:
             if out_dir:
                 os.makedirs(out_dir, exist_ok=True)
                 p = os.path.join(out_dir, f"retry_cand_{k}.png")
-                renders.append(actions.render(case, cand.line, p, order_mode=order_mode))
+                chunks = (history if history is not None else actions.previous_chunks(case))
+                renders.append(actions.render_chunks(case, list(chunks) + [cand.line], p,
+                                                     order_mode=order_mode))
         out = {
             "case": case.label,
             "layout_instruction_before": before,
@@ -126,9 +146,12 @@ class RetryRunner:
             "renders": renders,
             "model": self.model_path,
             "temperature": temperature,
+            "history_rewritten": history is not None,
         }
         if mismatch:
             out["checkpoint_mismatch"] = mismatch
+        if ckpt_note:
+            out["checkpoint_note"] = ckpt_note
         if out_dir:
             with open(os.path.join(out_dir, "retry.json"), "w", encoding="utf-8") as fh:
                 json.dump(out, fh, ensure_ascii=False, indent=2)
