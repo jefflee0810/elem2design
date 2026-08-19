@@ -118,13 +118,32 @@ class Case:
                 out.append(i)
         return out
 
-    def element_lines(self, indices) -> str:
-        """`element 16: kind=text, text="..."` for an arbitrary set of elements, no image slots."""
+    def assets_for(self, indices) -> list[tuple[int, str]]:
+        """(element index, asset png) for the image elements among `indices`, in that order."""
+        paths = self.meta.get("asset_paths") or []
         out = []
         for i in indices:
             t = self.render_text[i] if i < len(self.render_text) else ""
-            out.append(f"element {i}: kind=image" if t == ""
-                       else f'element {i}: kind=text, text={json.dumps(t, ensure_ascii=False)}')
+            if t == "" and i < len(paths) and paths[i] and os.path.exists(paths[i]):
+                out.append((i, paths[i]))
+        return out
+
+    def element_lines(self, indices, *, asset_marker: bool = True) -> str:
+        """`element 16: kind=text, text="..."` / `element 22: kind=image, asset=<image:asset:22>`.
+
+        Image elements carry a real picture slot by default -- the judge cannot tell "this element
+        is missing" from "this element is tiny" without seeing what it is supposed to be. Pass
+        `asset_marker=False` for a text-only inventory.
+        """
+        have = dict(self.assets_for(indices)) if asset_marker else {}
+        out = []
+        for i in indices:
+            t = self.render_text[i] if i < len(self.render_text) else ""
+            if t == "":
+                out.append(f"element {i}: kind=image, asset=<image:asset:{i}>" if i in have
+                           else f"element {i}: kind=image")
+            else:
+                out.append(f'element {i}: kind=text, text={json.dumps(t, ensure_ascii=False)}')
         return "\n".join(out)
 
     def candidate_text_block(self) -> str:

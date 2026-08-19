@@ -94,8 +94,11 @@ def build_prompt(case, template: str, *, with_previous: bool = True) -> tuple[st
     # element (`asset=<image:asset:N>`), the same pictures the predictor is shown, so the judge can
     # tell "this element is missing" from "this element is placed but tiny". `$group_assets_block`
     # is the same set presented as its own labelled block, for prompts that want it called out.
+    # Every element the prompt might list gets its artwork registered -- this group's AND the ones
+    # already on the canvas, since a prompt that shows what was placed before should show what
+    # those elements actually are. Registering is cheap; only the slots a template opens are sent.
     assets = case.group_assets()
-    for i, path in assets:
+    for i, path in case.assets_for(case.previous_element_ids() + case.target_ids):
         registry[f"asset:{i}"] = path
     assets_block = ""
     if assets and "$group_assets_block" in template:
@@ -125,7 +128,8 @@ def build_prompt(case, template: str, *, with_previous: bool = True) -> tuple[st
         # assets block is in play, and _element_lines never does
         "target_group_elements": case.target_lines(asset_marker=not assets_block),
         "current_group_element_lines": case.element_lines(case.target_ids),
-        "previous_element_lines": case.element_lines(case.previous_element_ids()) or "(none)",
+        "previous_element_lines": (case.element_lines(case.previous_element_ids())
+                                   or "(nothing placed yet)"),
         "previous_predictions": case.previous_accepted() or "(nothing placed yet)",
         "candidate_block": "\n".join(blocks),
         "candidate_elements": case.candidate_text_block(),
