@@ -1,0 +1,158 @@
+"""Re-run the predictor for one turn with the judge's rewritten layout_instruction.
+
+When the judge answers `retry_with_feedback` it is saying the plan was right and the predictor
+executed it badly. Testing that claim means actually asking the predictor again -- with the same
+group, the same elements, the same conversation history, and only the instruction changed.
+
+WHAT THE PREDICTOR SEES
+
+Exactly what it saw the first time. The turns before this one are replayed from the run's own
+`accepted.txt` and `canvas.png`, so the conversation, the images and the canvas are identical; the
+only difference is the `layout_instruction` inside this turn's `current group` block. That is what
+makes the comparison mean anything -- any change in the output comes from the instruction.
+
+COST
+
+This loads the predictor (8B) onto a GPU, so it is not part of the one-API-call loop the rest of
+the lab is built around. Load it once and reuse it across cases:
+
+    from retry import RetryRunner
+    runner = RetryRunner(gpu="5")
+    out = runner.run(case, "new instruction ...", n=5)
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+
+from common import renderer_env  # noqa: E402,F401  -- pin flags before opencole is imported
+
+import actions  # noqa: E402
+
+
+def _plan_of(run, dirname, turn):
+    p = os.path.join(run, dirname, turn, "planner_plan.json")
+    return (json.load(open(p)).get("turn_plan") or {}) if os.path.exists(p) else {}
+
+
+class RetryRunner:
+    """Holds the predictor so a batch of retries pays for loading it once."""
+
+    def __init__(self, model_path: str | None = None, *, gpu: str | None = None,
+                 device: str = "cuda"):
+        if gpu is not None:
+            os.environ["CUDA_VISIBLE_DEVICES"] = gpu       # must precede the torch import
+        from predictor_session import DEFAULT_MODEL, load_predictor
+
+        self.model_path = model_path or DEFAULT_MODEL
+        self.proc, self.model = load_predictor(self.model_path, device=device)
+
+    def _session(self, case):
+        """A session whose history is this run's, up to but not including `case.turn`."""
+        from common import design_data
+        from predictor_session import QwenPredictorSession
+
+        split = case.meta.get("split") or "test"
+        record = design_data.load_records(split, [case.design_id])[case.design_id]
+        sess = QwenPredictorSession(self.model, self.proc, record)
+
+        ddir = os.path.join(case.run, case.dirname)
+        turns = sorted(t for t in os.listdir(ddir) if t.startswith("turn_"))
+        for t in turns[: case.turn_index]:
+            plan = _plan_of(case.run, case.dirname, t)
+            accepted = open(os.path.join(ddir, t, "accepted.txt"), encoding="utf-8").read()
+            canvas = os.path.join(ddir, t, "canvas.png")
+            sess.replay(plan, plan.get("elements") or [], accepted, canvas)
+        return sess, record
+
+    def run(self, case, layout_instruction: str, *, n: int = 5, temperature: float = 1.0,
+            top_p: float = 0.95, out_dir: str | None = None, order_mode: str | None = None):
+        """Sample this turn again under a new instruction. Returns the candidates and renders."""
+        plan = dict(case.plan)
+        before = plan.get("layout_instruction", "")
+        plan["layout_instruction"] = layout_instruction
+
+        sess, record = self._session(case)
+        cands, _prompt, _images = sess.sample(plan, case.target_ids, n=n,
+                                              temperature=temperature, top_p=top_p)
+
+        # the run's own typography, so a retry candidate and the candidate it is compared against
+        # differ by the instruction and nothing else
+        from run_pipeline import gt_text_attrs
+        attrs = gt_text_attrs(record)
+
+        renders, texts = [], []
+        for k, raw in enumerate(cands):
+            cand = _sanitise(raw, case, record, attrs)
+            texts.append(cand.line)
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
+                p = os.path.join(out_dir, f"retry_cand_{k}.png")
+                renders.append(actions.render(case, cand.line, p, order_mode=order_mode))
+        out = {
+            "case": case.label,
+            "layout_instruction_before": before,
+            "layout_instruction_after": layout_instruction,
+            "elements": case.target_ids,
+            "raw": cands,
+            "texts": texts,
+            "renders": renders,
+            "model": self.model_path,
+            "temperature": temperature,
+        }
+        if out_dir:
+            with open(os.path.join(out_dir, "retry.json"), "w", encoding="utf-8") as fh:
+                json.dump(out, fh, ensure_ascii=False, indent=2)
+        return out
+
+
+def _sanitise(raw, case, record, attrs):
+    """Same cleanup the pipeline applies before rendering, so the pictures are comparable."""
+    from common import parsing
+
+    cand = parsing.sanitize_prediction(raw, case.target_ids, record, attrs)
+    parsing.fill_missing(cand, case.target_ids, record, attrs,
+                         next_order=900 + case.turn_index * 10)
+    return cand
+
+
+def main():
+    import argparse
+
+    import cases as cases_mod
+
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--run", required=True)
+    ap.add_argument("--design", required=True, help="directory name inside the run")
+    ap.add_argument("--turn", required=True, help="e.g. turn_02")
+    ap.add_argument("--instruction", required=True, help="the rewritten layout_instruction")
+    ap.add_argument("--n", type=int, default=5)
+    ap.add_argument("--temperature", type=float, default=1.0)
+    ap.add_argument("--gpu", default=None)
+    ap.add_argument("--out", default=None, help="default: JUDGE_DEBUG/OUT/retry/<design>/<turn>")
+    a = ap.parse_args()
+
+    case = cases_mod.load_case(a.run, a.design, a.turn)
+    if case is None:
+        raise SystemExit(f"no case at {a.design}/{a.turn}")
+    out_dir = a.out or os.path.join(HERE, "OUT", "retry", a.design, a.turn)
+
+    runner = RetryRunner(gpu=a.gpu)
+    res = runner.run(case, a.instruction, n=a.n, temperature=a.temperature, out_dir=out_dir,
+                     order_mode=actions.run_order_mode(a.run))
+    print(f"\n{res['case']}  elements {res['elements']}")
+    print(f"  before: {res['layout_instruction_before'][:120]}")
+    print(f"  after : {res['layout_instruction_after'][:120]}")
+    for k, t in enumerate(res["texts"]):
+        print(f"  cand {k}: {t[:120]}")
+    print(f"\nwrote {out_dir}")
+
+
+if __name__ == "__main__":
+    main()

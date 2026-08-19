@@ -40,7 +40,7 @@ QWEN_SRC = "/home/cvlab19/project/jaeho/Qwen-VL-Series-Finetune/src"
 # Trained on predictor_train_IG_order_pixel_sorted_h.json, so its `order` is a rank WITHIN the
 # group, not a design-wide z-rank -- run this checkpoint with `--order-mode group`.
 DEFAULT_MODEL = ("/mnt/storage/jaeho/Trained_models/Qwen3-VL-8B-Instruct/"
-                 "PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-1420")
+                 "PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-2556")
 
 # from the training run (wandb metadata of run-20260813_192235): resizing or pooling differently
 # would hand the model a different picture than it was trained on
@@ -170,6 +170,17 @@ class QwenPredictorSession:
                  for g in gen]
         self._pending = (user_text, list(turn_images))
         return cands, user_text, list(turn_images)
+
+    def replay(self, turn_plan: dict, target_ids, assistant_text: str, canvas_path: str) -> None:
+        """Commit a turn that already happened, without generating it.
+
+        Rebuilding a session from a finished run needs the same conversation the run had, and
+        `sample()` would spend a forward pass regenerating text we already know. This builds the
+        user turn exactly as `sample()` would and commits the recorded answer against it.
+        """
+        user_text, turn_images = self._build_turn(turn_plan, target_ids)
+        self._pending = (user_text, turn_images)
+        self.accept(assistant_text, canvas_path)
 
     def accept(self, assistant_text: str, canvas_path: str) -> None:
         if self._pending is None:

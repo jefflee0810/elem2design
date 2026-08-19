@@ -66,7 +66,8 @@ def parse_response(raw: str, n_candidates: int) -> dict:
     text = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.DOTALL).strip()
     text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.MULTILINE).strip()
     out = {"choice": None, "reason": "", "edits": [], "plan": None, "mode": "unparsed",
-           "action": None, "retry_reason": "", "reinforced_plan": None, "raw": raw}
+           "action": None, "retry_reason": "", "reinforced_plan": None,
+           "layout_instruction": "", "raw": raw}
 
     obj = _balanced_json(text)
     if isinstance(obj, dict):
@@ -86,9 +87,15 @@ def parse_response(raw: str, n_candidates: int) -> dict:
         if isinstance(act, str):
             out["action"] = act.strip()
         out["retry_reason"] = str(obj.get("retry_reason") or "")
+        # 06 returns only the rewritten instruction -- group_id/role/elements/rationale are
+        # unchanged, so making the model repeat them is tokens for nothing. An older reply that
+        # still sends the whole `reinforced_plan` is accepted too.
         rp = obj.get("reinforced_plan")
         if isinstance(rp, dict):
             out["reinforced_plan"] = rp
+        li = obj.get("layout_instruction")
+        if isinstance(li, str) and li.strip():
+            out["layout_instruction"] = li.strip()
 
         edits = obj.get("edits")
         if isinstance(edits, list):

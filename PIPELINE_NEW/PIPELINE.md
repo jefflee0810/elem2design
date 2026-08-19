@@ -69,7 +69,7 @@ python PIPELINE_NEW/run_pipeline.py \
 `models--Qwen--Qwen3.5-27B` → `qwen3.5-27b-judge`). 틀리면 시작 시점에 죽는다.
 
 **`--order-mode` 는 predictor 체크포인트와 짝이다** — 아래 「`--order-mode`」 참고. 현재 기본
-체크포인트(`PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-1420`)는 `group` 으로 돌려야 한다.
+체크포인트(`PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-2556`)는 `group` 으로 돌려야 한다.
 
 `CUDA_VISIBLE_DEVICES` 를 직접 export 할 필요가 없다 — `--predictor-gpu` 로 이 프로세스를 고정하고
 planner 서버는 `--planner-gpu` 를 받아 별도 프로세스로 뜬다. planner 로그는 `<out-dir>/planner_server.log`
@@ -92,7 +92,7 @@ Qwen-VL-Series-Finetune 클론이 서로 달라서, **둘 다 최상위 `dataset
 | 플래그 | 기본값 | 설명 |
 |---|---|---|
 | `--n` | 3 | turn 당 predictor 샘플 수 |
-| `--predictor-model` | 백엔드 기본값 | predictor 체크포인트. qwen 기본값은 `PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-1420` (→ `--order-mode group`) |
+| `--predictor-model` | 백엔드 기본값 | predictor 체크포인트. qwen 기본값은 `PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-2556` (→ `--order-mode group`) |
 | `--planner-gpu` / `--predictor-gpu` | 4 / 5 | 각각 planner 서버와 이 프로세스의 GPU |
 | `--planner-port` | 18010 | 자동 기동할 planner 서버 포트 |
 | `--planner-url` | — | 주면 자동 기동 대신 그 서버를 쓴다 |
@@ -234,7 +234,7 @@ python PIPELINE_NEW/run_pipeline.py ... --fix-wrap widen --wrap-threshold 1.15
 | 모드 | `order` 의 의미 | 정렬 방식 | 학습 데이터 | 체크포인트 |
 |---|---|---|---|---|
 | `global` (플래그 기본값) | 디자인 전역 z-rank | 누적 문자열 전체를 한 덩어리로 합쳐 정렬 | `predictor_train_*_pixel.json` | `PIPELINE_NEW_PIXEL/checkpoint-3124` |
-| `group` | group 안에서의 rank (매 turn 0부터) | turn chunk 안에서만 정렬, chunk 순서는 유지 | `predictor_train_IG_order_pixel_sorted_h.json` | **`PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-1420`** (현재 기본 predictor) |
+| `group` | group 안에서의 rank (매 turn 0부터) | turn chunk 안에서만 정렬, chunk 순서는 유지 | `predictor_train_IG_order_pixel_sorted_h.json` | **`PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-2556`** (현재 기본 predictor) |
 
 플래그 기본값은 `global` 인데 **기본 체크포인트는 `group` 을 요구한다.** 둘이 어긋나도 에러가 나지
 않으므로 `--order-mode group` 을 직접 주어야 한다. 맞는지 확인하는 법: `accepted.txt` 의 `order` 가
@@ -678,7 +678,7 @@ planner 는 turn 마다 1561 → 4034 토큰, predictor 는 661 → 2216 토큰�
 ### 품질에 관한 참고
 
 - 예전 체크포인트 옆의 `note.txt` 에 `"multi turn 제대로 반영 안됨"` 이라고 적혀 있었다. 현재
-  기본값(`PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-1420`)과는 별개지만, turn 1 이후 품질이 기대에
+  기본값(`PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-2556`)과는 별개지만, turn 1 이후 품질이 기대에
   못 미치면 파이프라인보다 체크포인트를 먼저 의심하는 편이 낫다.
 - planner 는 학습 시 **GT 레이아웃으로 렌더한 캔버스**를 봤지만 추론 시에는 predictor 출력 캔버스를
   본다. 초반 turn 이 무너지면 그 뒤가 같이 무너질 수 있다. `log.json` 의 turn 별 role·group 크기를

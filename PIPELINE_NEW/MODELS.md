@@ -23,7 +23,7 @@ temperature 0 에서 같은 요청에 **문자 단위로 동일한 plan** 을 �
 planner    /mnt/sda1/junhwan/POSTERGEN/checkpoints/
              qwen3vl-8b-planner-w-retrieve-new-data-vision-frozen-6ep-b3
 predictor  /mnt/storage/jaeho/Trained_models/Qwen3-VL-8B-Instruct/
-             PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-1420 (기본; --order-mode group 과 짝)
+             PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-2556 (기본; --order-mode group 과 짝)
 judge      Qwen3.5-9B                                    (served name qwen3.5-9b-judge)
            Qwen3.5-27B 는 52GB 라 GPU 2장 (--gpus 6,7 → tensor-parallel-size 2)
 ```

@@ -184,7 +184,8 @@ def build_prompt(case, template: str, *, with_previous: bool = True) -> tuple[st
     return "".join(out), images
 
 
-def run_case(case, template, backend, out_dir, *, order_mode=None, do_render=True) -> dict:
+def run_case(case, template, backend, out_dir, *, order_mode=None, do_render=True,
+             retry_runner=None, retry_n=5, retry_temperature=1.0) -> dict:
     text, images = build_prompt(case, template)
     parts = backends.build_parts(text, images)
     raw, info = backend.complete(parts)
@@ -223,6 +224,7 @@ def run_case(case, template, backend, out_dir, *, order_mode=None, do_render=Tru
         "mode": decision["mode"],
         "action": decision.get("action"),
         "retry_reason": decision.get("retry_reason") or "",
+        "layout_instruction": decision.get("layout_instruction") or "",
         "reinforced_plan": decision.get("reinforced_plan"),
         "n_edits": len(decision["edits"]),
         "edits_applied": applied,
@@ -236,6 +238,15 @@ def run_case(case, template, backend, out_dir, *, order_mode=None, do_render=Tru
     if info.get("usage"):
         row["tokens"] = info["usage"].get("total_tokens")
         row["usage"] = info["usage"]
+
+    # `retry_with_feedback` is a claim about the Predictor, not the plan, so the only way to see
+    # whether it was right is to ask the Predictor again with the rewritten instruction.
+    instruction = decision.get("layout_instruction") or ""
+    if retry_runner is not None and decision.get("action") == "retry_with_feedback" and instruction:
+        row["retry"] = retry_runner.run(case, instruction, n=retry_n,
+                                        temperature=retry_temperature,
+                                        out_dir=os.path.join(cdir, "retry"),
+                                        order_mode=order_mode)
     with open(os.path.join(cdir, "decision.json"), "w", encoding="utf-8") as fh:
         json.dump({**row, "raw": raw, "edits": decision["edits"]}, fh, ensure_ascii=False, indent=2)
     if edited_text.strip() != base_text.strip():

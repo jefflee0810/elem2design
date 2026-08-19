@@ -179,6 +179,46 @@ reasoning 계열은 기본값(1)만 받는데, 어느 모델이 그런지는 모
 `plan` 패치는 지금은 기록만 한다 — plan 을 바꾸면 predictor 를 다시 돌려야 해서, 어디까지 갈지
 정하신 뒤에 연결하는 게 맞다.
 
+### `retry_with_feedback` — predictor 를 실제로 다시 돌린다
+
+`06_choose_and_refine_full_context.txt` 는 네 번째 선택지를 준다: **plan 은 맞았는데 predictor 가
+제대로 실행하지 못했다**. 이때 judge 는 고쳐 쓴 `layout_instruction` 하나만 돌려준다.
+
+```jsonc
+{"choice": 0, "reason": "...", "action": "retry_with_feedback",
+ "retry_reason": "제목이 사진을 계속 덮는다",
+ "layout_instruction": "<원래 전략 + 실패한 제약을 더 명시적으로>"}
+```
+
+`group_id` / `role` / `elements` / `rationale` 은 그대로 재사용되므로 모델이 되풀이할 이유가 없다
+(옛 형식의 `reinforced_plan` 통짜 응답도 계속 파싱된다).
+
+이건 plan 이 아니라 **predictor 에 대한 주장**이라서, 맞는지 보려면 predictor 에게 다시 물어보는
+수밖에 없다. `--retry-gpu N` 을 주고 서버를 띄우면 체크박스가 활성화되고, 이 액션이 나올 때
+predictor 를 다시 돌린다.
+
+```bash
+python PIPELINE_NEW/JUDGE_DEBUG/serve_judge_debug.py --retry-gpu 5
+```
+
+**predictor 가 받는 것은 처음과 똑같다.** 앞 turn 들은 그 실행의 `accepted.txt` / `canvas.png` 로
+재생되므로 대화도 이미지도 동일하고, 이번 turn 의 `layout_instruction` 한 줄만 다르다. 그래야 결과가
+달라졌을 때 그게 instruction 때문이라고 말할 수 있다. (검증: 재구성한 프롬프트를 원래
+`predictor_prompt.txt` 와 비교하면 instruction 을 되돌려 놓았을 때 **완전히 일치**하고, 원래 예측을
+그대로 먹이면 렌더가 그 실행의 `canvas.png` 와 **픽셀 단위로 일치**한다.)
+
+- 모델은 **처음 요청할 때만** 로드된다 (8B, ~1분). 체크박스를 안 켜면 GPU 를 아예 안 쓴다.
+- 후보 수 / 온도는 폼에서 조절한다 (기본 5개, 1.0).
+- 결과는 `OUT/lab/<design>/<turn>/retry/` 에 `retry_cand_*.png` 와 `retry.json` 으로 남는다.
+- CLI 로도 쓸 수 있다:
+
+```bash
+python PIPELINE_NEW/JUDGE_DEBUG/retry.py --gpu 5 \
+    --run /data/jaeho/jaeho/RESULTS/PIPELINE_TEST/qwen3_vl_pixel \
+    --design 5888ce6395a7a863ddcc242b --turn turn_02 \
+    --instruction "제목과 사진 사이에 최소 24px 여백을 둘 것"
+```
+
 ---
 
 ## 백엔드

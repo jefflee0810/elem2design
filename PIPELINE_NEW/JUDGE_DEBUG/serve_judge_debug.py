@@ -79,6 +79,9 @@ async function run(save) {
     vllm_url: document.getElementById('vllm_url').value,
     temperature: document.getElementById('temperature').value,
     max_tokens: document.getElementById('max_tokens').value,
+    retry: document.getElementById('retry').checked ? '1' : '',
+    retry_n: document.getElementById('retry_n').value,
+    retry_temperature: document.getElementById('retry_temperature').value,
     save: save ? '1' : '',
   });
   document.body.classList.add('busy');
@@ -114,15 +117,29 @@ def esc(x):
 
 
 class State:
-    def __init__(self, run, out, openai_key=None, limit=0):
+    def __init__(self, run, out, openai_key=None, limit=0, retry_gpu=None, retry_model=None):
         self.run = run
         self.out = out
         # falls back to OPENAI_API_KEY inside the backend when this is None
         self.openai_key = openai_key
         self.limit = limit                  # 0 = every judged turn in the run
+        self.retry_gpu = retry_gpu          # None = the retry button is unavailable
+        self.retry_model = retry_model      # None = predictor_session.DEFAULT_MODEL
+        self._retry = None
         self.case_list = []
         self.n_designs = 0
         self.reload_cases()
+
+    def retry_runner(self):
+        """Built on first use -- most sessions never ask for a retry, and it costs a GPU."""
+        if self._retry is None:
+            if self.retry_gpu is None:
+                raise RuntimeError("start the server with --retry-gpu N to re-run the predictor")
+            import retry as retry_mod
+            print(f"[retry] loading the predictor on GPU {self.retry_gpu} (once)")
+            self._retry = retry_mod.RetryRunner(gpu=str(self.retry_gpu),
+                                                model_path=self.retry_model)
+        return self._retry
 
     def reload_cases(self):
         # Every judged turn, listed cheaply -- see cases.list_cases for why not iter_cases.
@@ -142,6 +159,10 @@ def page(state: State, sel_case: str | None) -> bytes:
         f"{esc(d)} / {esc(t)}  ({n} cand, run chose {c})</option>"
         for d, t, n, c in state.case_list)
     popts = "".join(f"<option>{esc(p)}</option>" for p in prompt_files())
+    retry_attr = "" if state.retry_gpu is not None else "disabled"
+    retry_note = (f"retry runs the predictor on GPU {state.retry_gpu}; the first one loads the "
+                  f"model (~1 min)" if state.retry_gpu is not None
+                  else "start with --retry-gpu N to enable the predictor re-run")
     first = prompt_files()[0] if prompt_files() else ""
     text = open(os.path.join(PROMPT_DIR, first), encoding="utf-8").read() if first else ""
     body = f"""
@@ -170,6 +191,13 @@ def page(state: State, sel_case: str | None) -> bytes:
       <button onclick='run(false)'>Run <span class='spin'>…</span></button>
       <button class='alt' onclick='run(true)'>Save + Run</button>
     </div>
+    <div class='row'>
+      <label style='margin:0'><input type='checkbox' id='retry' {retry_attr}>
+        re-run the predictor on retry_with_feedback</label>
+      <input id='retry_n' value='5' size='3' title='candidates to resample'>
+      <input id='retry_temperature' value='1.0' size='4' title='predictor temperature'>
+    </div>
+    <p class='muted' style='font-size:11px;margin:2px 0'>{retry_note}</p>
     <p class='muted' style='font-size:11px'>slots: $canvas_width $canvas_height $current_group
       $target_group_elements $candidate_block $candidate_elements $accepted_elements
       $previous_canvas_block $group_assets_block $n_candidates $max_candidate</p>
@@ -211,6 +239,24 @@ def result_html(case, row, decision, prompt_text, edited_png, base_png) -> str:
 
     plan_patch = (f"<h2>plan patch</h2><pre>{esc(json.dumps(row['plan_patch'], ensure_ascii=False, indent=2))}</pre>"
                   if row["plan_patch"] else "")
+
+    retry = ""
+    if row.get("retry"):
+        rt = row["retry"]
+        shots = "".join(
+            f"<div class='cand'><div>retry {k}</div>"
+            f"<img src='/img?p={urllib.parse.quote(png)}'>"
+            f"<pre>{esc(txt[:280])}</pre></div>"
+            for k, (png, txt) in enumerate(zip(rt["renders"], rt["texts"])) if png)
+        retry = (f"<h2>predictor re-run <span class='muted'>{len(rt['renders'])} samples, "
+                 f"temperature {rt['temperature']}</span></h2>"
+                 f"<p class='muted'>instruction before</p><pre>{esc(rt['layout_instruction_before'])}</pre>"
+                 f"<p class='muted'>instruction after</p><pre>{esc(rt['layout_instruction_after'])}</pre>"
+                 f"<div class='grid'>{shots}</div>")
+    elif row.get("action") == "retry_with_feedback":
+        retry = (f"<h2>retry_with_feedback</h2><p class='muted'>{esc(row.get('retry_reason'))}</p>"
+                 f"<pre>{esc(row.get('layout_instruction') or '(no layout_instruction returned)')}</pre>"
+                 f"<p class='muted'>tick the retry box to re-run the predictor on it</p>")
     err = f"<p class='bad'>request failed: {esc(row.get('error'))}</p>" if row.get("error") else ""
 
     return f"""
@@ -221,7 +267,7 @@ def result_html(case, row, decision, prompt_text, edited_png, base_png) -> str:
   {esc(row.get('tokens') or '')} tok</span></h2>
 <p>{esc(row['reason'])}</p>
 <div class='grid'>{cands}</div>
-{edits}{compare}{plan_patch}
+{edits}{compare}{plan_patch}{retry}
 <h2>plan</h2><pre>{esc(json.dumps(case.plan, ensure_ascii=False, indent=2))}</pre>
 <h2>raw reply</h2><pre>{esc(decision['raw'][:4000])}</pre>
 <details><summary class='muted'>prompt sent ({len(prompt_text)} chars)</summary>
@@ -294,10 +340,14 @@ def make_handler(state: State):
                     temperature=float(one("temperature", "0") or 0),
                     max_tokens=int(one("max_tokens", "1024") or 1024))
 
+                runner = state.retry_runner() if one("retry") else None
                 with LOCK:
                     row = judge_debug.run_case(
                         case, template, backend, state.out,
-                        order_mode=actions.run_order_mode(state.run))
+                        order_mode=actions.run_order_mode(state.run),
+                        retry_runner=runner,
+                        retry_n=int(one("retry_n", "5") or 5),
+                        retry_temperature=float(one("retry_temperature", "1.0") or 1.0))
                 decision = actions.parse_response(
                     open(os.path.join(state.out, case.dirname, case.turn, "raw.txt"),
                          encoding="utf-8").read(), len(case.candidates))
@@ -327,11 +377,17 @@ def main():
     ap.add_argument("--port", type=int, default=8620)
     ap.add_argument("--openai-key", default=None,
                     help="for the openai backend; defaults to $OPENAI_API_KEY")
+    ap.add_argument("--retry-gpu", type=int, default=None,
+                    help="GPU for re-running the predictor on retry_with_feedback; "
+                         "omitted = the retry box stays disabled")
+    ap.add_argument("--retry-model", default=None,
+                    help="predictor checkpoint for the retry (default: the pipeline's)")
     ap.add_argument("--limit", type=int, default=0,
                     help="cases to list; 0 (default) means every one in the run")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    state = State(a.run, a.out, openai_key=a.openai_key, limit=a.limit)
+    state = State(a.run, a.out, openai_key=a.openai_key, limit=a.limit,
+                  retry_gpu=a.retry_gpu, retry_model=a.retry_model)
     have_key = bool(a.openai_key or os.environ.get("OPENAI_API_KEY"))
     key_note = ("key present" if have_key
                 else "NO KEY -- export OPENAI_API_KEY or pass --openai-key to use it")

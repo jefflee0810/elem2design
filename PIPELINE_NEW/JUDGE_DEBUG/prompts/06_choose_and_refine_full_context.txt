@@ -173,13 +173,10 @@ Typical cases:
 - text that is too large or too small,
 - incorrect relative scale or hierarchy.
 
-Preserve:
-- group_id,
-- role,
-- elements,
-- the original layout strategy.
+The group_id, role, elements and rationale are unchanged and are reused as they are --
+do not repeat them. Return only the rewritten layout_instruction.
 
-Strengthen only the failed part of the layout_instruction.
+Keep the original layout strategy and strengthen only the part that failed.
 
 For example, if two elements that should be vertically separated overlap,
 explicitly state that they must have clear separation and must not overlap.
@@ -225,11 +222,5 @@ For `retry_with_feedback`:
   "reason": "<one short sentence>",
   "action": "retry_with_feedback",
   "retry_reason": "<what the Predictor failed to execute>",
-  "reinforced_plan": {
-    "group_id": <same group_id>,
-    "role": "<same role>",
-    "elements": [<same element ids>],
-    "rationale": <same rationale>,
-    "layout_instruction": "<original strategy with the failed constraint made more explicit>"
-  }
+  "layout_instruction": "<original strategy with the failed constraint made more explicit>"
 }
