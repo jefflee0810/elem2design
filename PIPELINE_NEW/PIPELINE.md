@@ -379,6 +379,8 @@ group 에서 자산이 잘린다는 경고도 같이 나온다. 늘리려면 `ru
       cand_meta.json       후보별 coverage / 버린 id / 보정 / 합성
       judge_prompt.txt     judge_raw.txt
       judge.json           chosen(=cand_*.png 인덱스) / pool / mode / coverage
+      wrap_fix.json        --fix-wrap widen 일 때만: 넓힌 요소와 그 근거
+      accepted.txt         이 turn 이 확정한 element JSON (위젠이 반영된 값)
       canvas.png           선택본 = 다음 turn 의 입력
     turn_01/ ...
     plans.md         turn 별 plan 을 한눈에 (layout_instruction·rationale 포함)
@@ -387,6 +389,9 @@ group 에서 자산이 잘린다는 경고도 같이 나온다. 늘리려면 `ru
 
 turn 별 렌더가 `cand_*.png` / `canvas.png` 로 남아 진행 과정을 그대로 볼 수 있고,
 step 별 plan 은 `plans.md` 하나만 열면 된다.
+
+`cand_*.txt` 는 **모델 원문**이다. 정제(`sanitize_prediction`)와 `--fix-wrap widen` 의 결과는
+여기 반영되지 않는다 — 실제로 렌더되고 다음 turn 으로 넘어가는 값은 `accepted.txt` 에 있다.
 
 > `--out-dir` 은 내부에서 절대경로로 바꾼다. canvas 경로가 HTTP 로 planner·judge 에 전달되는데
 > 그 프로세스들은 cwd 가 달라서, 상대경로면 `FileNotFoundError` 가 나고 turn 1 부터 계속
@@ -431,7 +436,10 @@ N개가 전부 바이트 단위로 같으면 물어볼 게 없으므로 호출�
 ### predictor 출력 정제
 
 `{...}` 추출 → 이번 group 의 index 만 유지 → 중복 제거 → geometry 정규화 → 텍스트 요소의 누락
-속성을 crello GT 로 채움 → coverage 계산 → 아무도 배치 못 한 요소는 중앙에 합성.
+속성을 crello GT 로 채움 → coverage 계산 → 아무도 배치 못 한 요소는 중앙에 합성 →
+(`--fix-wrap widen` 이면) 폭이 좁아 wrap 이 망가뜨리는 요소를 넓힘.
+
+이 체인의 결과가 `accepted.txt` 이고 렌더에 들어가는 값이다. `cand_*.txt` 는 손대지 않은 원문이다.
 
 geometry 정규화가 필요한 이유: 모델이 가끔 `"height":"394"` 처럼 **`pos_N` 대신 따옴표 친 숫자**를
 낸다. `unmap_pos_tokens` 는 `pos_N` 만 바꾸므로 그 값이 문자열째 skia 까지 가서 렌더가 통째로
@@ -531,6 +539,13 @@ turn 만 다시 렌더해서 전/후를 나란히 보여준다). 자세한 건 `
 없으면 폭이 틀려도 글자는 원래 줄에 남고 가로로만 넘치지만, wrap 에서는 줄이 늘어 세로로 밀리고
 이웃 요소와 겹친다.
 
+> 위 수치는 **GT 와 비교**한 진단이라 실행 후에만 쓸 수 있다. 추론 중에 같은 문제를 GT 없이
+> 잡아내고 고치는 것이 `--fix-wrap widen` 이다(§2). 끝난 실행을 점검만 하려면
+> `PIPELINE_NEW/wrap_check.py --run <out-dir>`.
+>
+> 위 56.7% 는 height 가 잉크를 못 덮던 시절의 `run1` 수치다. height 를 고친 데이터로 학습한
+> 체크포인트에서는 12% 로 내려가고, `--fix-wrap widen` 을 켜면 0% 가 된다(test 12개 디자인 실측).
+
 ---
 
 ## 8. 검증
@@ -603,7 +618,9 @@ planner 는 turn 마다 1561 → 4034 토큰, predictor 는 661 → 2216 토큰�
 8. **`non_lora_state_dict.bin`(vision merger, 24 텐서) 을 반드시 싣는다.** `strict=False` 라 접두가
    어긋나면 아무것도 안 실리고 **랜덤 초기화 merger** 로 그럴듯한 쓰레기 plan 이 나온다.
    `planner_server.py` 가 `assert not unexpected` 로 기동 시 죽이고, 로드된 텐서 수를 찍는다.
-9. **`OPENCOLE_WRAP_TEXT=1` 이 wrap-to-fit 켜짐이다**(0 이 끔). 파이프라인은 이 값과
+9. **`OPENCOLE_WRAP_TEXT=1` 이 wrap-to-fit 켜짐이다**(0 이 끔). wrap 은 예측된 **폭**에 맞춰
+   줄바꿈하므로 폭이 조금만 좁아도 없던 줄이 생긴다 — 끄는 대신 폭을 넓히는
+   `--fix-wrap widen` 이 §2 에 있다. 파이프라인은 이 값과
    `OPENCOLE_EXTRA_FONTS=1` 을 `common/renderer_env.py` 에서 고정하므로 프로파일과 무관하게 항상
    학습과 같은 렌더가 된다. 참고로 `setup_env.sh` 의 `original` 프로파일은 원래 큐레이션 **이전**
    체크포인트 재현용이라 wrap 을 끄는 자리였다 — 지금은 주석과 값이 어긋나 있으니 그 프로파일로
@@ -612,11 +629,16 @@ planner 는 turn 마다 1561 → 4034 토큰, predictor 는 661 → 2216 토큰�
    `conda run` 이 env 의 gcc 14.3 을 PATH 앞에 놓고 CUDA 12.4 의 nvcc 는 gcc>13 을 거부한다.
    `NVCC_PREPEND_FLAGS` 로 `-ccbin` 을 줘도 flashinfer 가 뒤에 자기 것을 붙여 이긴다.
    `VLLM_USE_FLASHINFER_SAMPLER=0` 으로 컴파일 자체를 피한다(`servers/run_judge.sh`).
-11. **judge 후보 이미지는 `[CANDIDATE k]` 라벨과 교차**해서 보내고, `k` 는 **0 부터** 센다 —
-    `cand_<k>.png` 및 `judge.json` 의 `chosen` 과 같은 번호라 변환이 없다(예전에는 1 부터 세고
-    파서가 1 을 뺐는데, `judge_raw.txt` 의 `"choice": 2` 와 `judge.json` 의 `"chosen": 1` 이
-    나란히 놓여 읽는 사람이 헷갈렸다). 라벨 없이 N장을 붙이면 모델이
-    설명한 이미지와 다른 인덱스를 반환하는 일이 흔하다.
+11. **judge 후보 이미지는 `[CANDIDATE k]` 라벨과 교차**해서 보내고, `k` 는 **후보 인덱스 그대로**
+    다 — `cand_<k>.png` 및 `judge.json` 의 `chosen` 과 같은 번호라 변환이 없다. 라벨 없이 N장을
+    붙이면 모델이 설명한 이미지와 다른 인덱스를 반환하는 일이 흔하다.
+    예전에는 coverage 게이트가 거른 pool 을 넘겨서 라벨이 **pool 위치**였고(1,561 turn 중 2건에서
+    `[CANDIDATE 1]` 이 `cand_1.png` 가 아니었다), 그 전에는 1 부터 세고 파서가 1 을 뺐다. 지금은
+    모든 후보를 넘기므로 어긋날 수가 없다.
+11.5 **judge 요청에는 요소별 자산 그림이 들어간다.** 인벤토리의 `asset=<image>` 는 진짜 슬롯이다 —
+    한때 그림을 안 넣어줘서 **1,561 turn 중 1,046(67%)** 이 밀린 채로 판단됐다. §3 참고.
+    vLLM 은 상한이 **둘**(장수 `--limit-mm-per-prompt`, 토큰 `--max-model-len`)이고 어느 쪽을 넘어도
+    400 이라 판단 없이 후보 0 으로 폴백한다. 장수만 올려도 토큰에서 막히니 둘 다 봐야 한다.
 12. FastAPI 라우트의 pydantic 모델은 **모듈 레벨**에 둔다. `from __future__ import annotations` 와
     함께 함수 안에 정의하면 FastAPI 가 타입을 못 찾아 body 를 query 파라미터로 취급하고, 모든
     POST 가 422 로 떨어진다.
@@ -639,8 +661,9 @@ planner 는 turn 마다 1561 → 4034 토큰, predictor 는 661 → 2216 토큰�
 
 ### 품질에 관한 참고
 
-- 예측기 체크포인트 옆의 `note.txt` 에 **"multi turn 제대로 반영 안됨"** 이라고 적혀 있다. turn 1
-  이후 품질이 기대에 못 미치면 파이프라인이 아니라 체크포인트 쪽을 먼저 의심할 것.
+- 그 `note.txt` 는 **llava 백엔드의 옛 체크포인트** 것이다 (`"multi turn 제대로 반영 안됨"`).
+  현재 기본값은 qwen `PIPELINE_NEW_PIXEL_SORTED_H/checkpoint-1420` 이고 별개다. 그래도 turn 1 이후
+  품질이 기대에 못 미치면 파이프라인보다 체크포인트를 먼저 의심하는 편이 낫다.
 - planner 는 학습 시 **GT 레이아웃으로 렌더한 캔버스**를 봤지만 추론 시에는 predictor 출력 캔버스를
   본다. 초반 turn 이 무너지면 그 뒤가 같이 무너질 수 있다. `log.json` 의 turn 별 role·group 크기를
   보면 열화가 보인다.
