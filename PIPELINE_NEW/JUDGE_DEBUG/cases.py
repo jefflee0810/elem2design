@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 
 
@@ -86,6 +87,44 @@ class Case:
                     out.append(f"element {i}: kind=image")
             else:
                 out.append(f"element {i}: kind=text, text={json.dumps(t, ensure_ascii=False)}")
+        return "\n".join(out)
+
+    def previous_accepted(self) -> str:
+        """Every element committed BEFORE this turn, as the run wrote it.
+
+        Read back from each earlier turn's accepted.txt rather than from prediction.txt, so the
+        values are the ones that were actually rendered onto the canvas this turn started from.
+        """
+        ddir = os.path.join(self.run, self.dirname)
+        turns = sorted(t for t in os.listdir(ddir) if t.startswith("turn_"))
+        out = []
+        for t in turns[: self.turn_index]:
+            p = os.path.join(ddir, t, "accepted.txt")
+            if os.path.exists(p):
+                out.append(open(p, encoding="utf-8").read().strip())
+        return "\n".join(x for x in out if x)
+
+    def previous_element_ids(self) -> list[int]:
+        """Element indices placed before this turn, in the order they were committed."""
+        seen, out = set(), []
+        for m in re.finditer(r"\{[^{}]*\}", self.previous_accepted()):
+            try:
+                o = json.loads(m.group(0))
+            except Exception:
+                continue
+            i = o.get("index")
+            if isinstance(i, int) and i not in seen:
+                seen.add(i)
+                out.append(i)
+        return out
+
+    def element_lines(self, indices) -> str:
+        """`element 16: kind=text, text="..."` for an arbitrary set of elements, no image slots."""
+        out = []
+        for i in indices:
+            t = self.render_text[i] if i < len(self.render_text) else ""
+            out.append(f"element {i}: kind=image" if t == ""
+                       else f'element {i}: kind=text, text={json.dumps(t, ensure_ascii=False)}')
         return "\n".join(out)
 
     def candidate_text_block(self) -> str:

@@ -65,11 +65,18 @@ def render_template(template: str, values: dict) -> str:
 def build_prompt(case, template: str, *, with_previous: bool = True) -> tuple[str, list[str]]:
     """(prompt text, image paths in the order the text asks for them).
 
-    Each generated block emits a UNIQUE marker (`<image:cand:2>`) rather than a bare `<image>`, and
-    the image list is built by scanning the RENDERED text for those markers in order. That way the
-    order images are sent in is whatever order the template puts the blocks in -- a template that
-    shows the assets before the candidates gets them in that order, and rearranging a template can
-    never silently shift the pictures. The markers are collapsed back to `<image>` at the end.
+    Pictures can be requested two ways and both end up bound by NAME, never by position:
+
+      * `$candidate_block` / `$previous_canvas_block` / `$group_assets_block` emit a keyed marker
+        (`<image:cand:2>`) that is resolved from a registry.
+      * A template can instead write a bare `<image>` under its own heading, which is resolved from
+        the heading above it -- `[CANDIDATE 3]` takes cand_3.png, `[CANVAS BEFORE THIS TURN]` takes
+        the previous canvas. Writing the labels out is what makes a long hand-built prompt readable,
+        so it is supported, but a `<image>` with no such heading is still refused: filling it
+        positionally is exactly what silently shifted every picture in the pipeline's own judge.
+
+    A template may also name more candidates than a case has (06 spells out five). Blocks for
+    candidates that do not exist are removed rather than left with a slot and no picture.
     """
     registry: dict[str, str] = {}
 
@@ -97,13 +104,29 @@ def build_prompt(case, template: str, *, with_previous: bool = True) -> tuple[st
             "The source artwork for each image element, before placement.\n\n"
             + "\n".join(f"[ELEMENT {i} ASSET]\n<image:asset:{i}>\n" for i, _ in assets))
 
-    text = render_template(template, {
+    text = template
+    # turn 0 has nothing before it, so a hardcoded `[CANVAS BEFORE THIS TURN]` heading would open
+    # a slot with no picture. Remove the heading and its slot together.
+    if not prev_block:
+        text = re.sub(r"\n*\[CANVAS BEFORE THIS TURN\]\s*\n\s*<image>\s*", "\n\n", text)
+    # drop the blocks of candidates this case does not have, headings and slots together
+    for k in range(len(case.candidates), 16):
+        text = re.sub(rf"\n*\[CANDIDATE {k}\][^\[]*", "\n", text)
+        text = re.sub(rf"\n*\[PREDICTION[^\]]*CANDIDATE {k}\][^\[]*", "\n", text)
+        text = text.replace(f"$candidate_{k}_prediction", "")
+
+    values = {
         "canvas_width": case.canvas[0],
         "canvas_height": case.canvas[1],
+        # both spellings: $current_group is the original, $current_group_json reads better
         "current_group": json.dumps(case.plan, ensure_ascii=False, indent=2),
-        # both slots would request the same picture twice, so the block wins and the inventory
-        # falls back to naming the element without a slot
+        "current_group_json": json.dumps(case.plan, ensure_ascii=False, indent=2),
+        # both slots name the same list; the inventory carries asset slots unless the separate
+        # assets block is in play, and _element_lines never does
         "target_group_elements": case.target_lines(asset_marker=not assets_block),
+        "current_group_element_lines": case.element_lines(case.target_ids),
+        "previous_element_lines": case.element_lines(case.previous_element_ids()) or "(none)",
+        "previous_predictions": case.previous_accepted() or "(nothing placed yet)",
         "candidate_block": "\n".join(blocks),
         "candidate_elements": case.candidate_text_block(),
         "accepted_elements": case.accepted_text.strip(),
@@ -111,22 +134,40 @@ def build_prompt(case, template: str, *, with_previous: bool = True) -> tuple[st
         "previous_canvas_block": prev_block,
         "n_candidates": len(case.candidates),
         "max_candidate": len(case.candidates) - 1,
-    })
+    }
+    for c in case.candidates:
+        values[f"candidate_{c.k}_prediction"] = c.text.strip()
+
+    text = render_template(text, values)
+
     # a template that never mentions $previous_canvas_block still gets the picture, first
-    if prev_block and "<image:prev>" not in text:
+    if prev_block and "<image:prev>" not in text and "[CANVAS BEFORE THIS TURN]" not in text:
         text = prev_block + "\n" + text
 
-    # A bare `<image>` would be filled positionally and shift everything after it -- exactly what
-    # `asset=<image>` in the element inventory did to the pipeline's judge, on 67% of its turns.
-    if "<image>" in text:
-        raise ValueError(
-            f"{case.label}: the prompt contains a literal '<image>'. Images are addressed by "
-            f"marker here; use $candidate_block / $previous_canvas_block / $group_assets_block "
-            f"instead of writing the token yourself."
-        )
+    # bind a bare `<image>` to the heading above it
+    def bind(m):
+        before = text[: m.start()]
+        head = None
+        for pat, key in ((r"\[CANDIDATE (\d+)\][^\[]*$", "cand"),
+                         (r"\[CANVAS BEFORE THIS TURN\][^\[]*$", "prev"),
+                         (r"\[ELEMENT (\d+) ASSET\][^\[]*$", "asset")):
+            mm = re.search(pat, before, re.DOTALL)
+            if mm:
+                head = f"{key}:{mm.group(1)}" if mm.groups() else key
+                break
+        if head is None or head not in registry:
+            raise ValueError(
+                f"{case.label}: a bare '<image>' at char {m.start()} has no usable heading above "
+                f"it (looked for [CANDIDATE k] / [CANVAS BEFORE THIS TURN] / [ELEMENT k ASSET]"
+                f"{f'; resolved to {head!r} which is not available' if head else ''}). "
+                f"Use $candidate_block / $previous_canvas_block / $group_assets_block, or put the "
+                f"picture under its own heading."
+            )
+        return f"<image:{head}>"
 
-    images, out = [], []
-    pos = 0
+    text = re.sub(r"<image>", bind, text)
+
+    images, out, pos = [], [], 0
     for m in MARKER.finditer(text):
         key = m.group(1)
         if key not in registry:
@@ -176,6 +217,9 @@ def run_case(case, template, backend, out_dir, *, order_mode=None, do_render=Tru
         "run_labels_shifted": case.run_labels_were_shifted,
         "reason": decision["reason"],
         "mode": decision["mode"],
+        "action": decision.get("action"),
+        "retry_reason": decision.get("retry_reason") or "",
+        "reinforced_plan": decision.get("reinforced_plan"),
         "n_edits": len(decision["edits"]),
         "edits_applied": applied,
         "plan_patch": decision["plan"],

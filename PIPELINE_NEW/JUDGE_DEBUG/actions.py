@@ -34,12 +34,39 @@ EDITABLE = {"left", "top", "width", "height", "font_size", "angle", "text_align"
 
 # --------------------------------------------------------------------------- parsing
 
+def _normalise_edit(e: dict) -> dict | None:
+    """One edit, whichever spelling the prompt asked for.
+
+    Two shapes are in use. The short one names the field directly:
+
+        {"index": 16, "top": 62}
+
+    The later prompts use one property per entry, and call the element `element_id`:
+
+        {"element_id": 16, "property": "color", "value": [255, 255, 255], "reason": "..."}
+
+    Both collapse to the first shape, which is what `apply_edits` merges.
+    """
+    if not isinstance(e, dict):
+        return None
+    idx = e.get("index", e.get("element_id"))
+    if not isinstance(idx, int):
+        return None
+    if "property" in e:
+        prop = str(e["property"])
+        if prop not in EDITABLE or "value" not in e:
+            return None
+        return {"index": idx, prop: e["value"]}
+    out = {k: v for k, v in e.items() if k in EDITABLE}
+    return {"index": idx, **out} if out else None
+
+
 def parse_response(raw: str, n_candidates: int) -> dict:
-    """(choice, reason, edits, plan, mode). Never raises -- a bad reply is a datapoint, not a crash."""
+    """(choice, reason, edits, plan, action, mode). Never raises -- a bad reply is a datapoint."""
     text = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.DOTALL).strip()
     text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.MULTILINE).strip()
     out = {"choice": None, "reason": "", "edits": [], "plan": None, "mode": "unparsed",
-           "raw": raw}
+           "action": None, "retry_reason": "", "reinforced_plan": None, "raw": raw}
 
     obj = _balanced_json(text)
     if isinstance(obj, dict):
@@ -53,12 +80,25 @@ def parse_response(raw: str, n_candidates: int) -> dict:
                                                              else None)
         except (TypeError, ValueError):
             out["choice"] = None
+
+        # accept / edit / retry_with_feedback -- prompts 05 and 06
+        act = obj.get("action")
+        if isinstance(act, str):
+            out["action"] = act.strip()
+        out["retry_reason"] = str(obj.get("retry_reason") or "")
+        rp = obj.get("reinforced_plan")
+        if isinstance(rp, dict):
+            out["reinforced_plan"] = rp
+
         edits = obj.get("edits")
         if isinstance(edits, list):
-            out["edits"] = [e for e in edits if isinstance(e, dict) and "index" in e]
+            out["edits"] = [x for x in (_normalise_edit(e) for e in edits) if x]
         plan = obj.get("plan")
         if isinstance(plan, dict):
             out["plan"] = plan
+        # `retry_with_feedback` asks for a rerun, not a patch -- never apply edits under it
+        if out["action"] == "retry_with_feedback":
+            out["edits"] = []
     else:
         m = re.search(r'"choice"\s*:\s*(\d+)', text)
         if m:
