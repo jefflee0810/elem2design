@@ -294,6 +294,10 @@ def run_design(record, session_factory, planner: PlannerClient, judge: JudgeClie
             _dump(os.path.join(tdir, "wrap_fix.json"),
                   {"threshold": args.wrap_threshold,
                    "candidates": {str(k): v for k, v in enumerate(widened) if v}})
+            unresolved = [c for v in widened for c in v if not c["resolved"]]
+            if unresolved:
+                print(f"    [wrap] {len(unresolved)} element(s) still wrapping after widening: "
+                      f"{[(c['index'], c['ratio_after']) for c in unresolved]}")
         _dump(os.path.join(tdir, "cand_meta.json"),
               {"distinct": len(set(c.line for c in parsed)),
                "candidates": [c.meta() for c in parsed]})

@@ -194,10 +194,28 @@ python PIPELINE_NEW/run_pipeline.py ... --fix-wrap widen --wrap-threshold 1.15
 넘치게 두는 것이 아니다. wrap 을 끄는 선택지는 넣지 않았다: opencole 은 clip 을 하지 않으므로
 텍스트가 박스를 넘어 삐져나간다.
 
+**얼마나 넓히나.** 텍스트를 원래 줄 구조(`\n`)대로 두고 **가장 긴 줄의 폭**을 재서 그만큼 +4px.
+재는 함수는 `auto_line._text_width` — `wrap_to_box` 가 줄바꿈을 결정할 때 쓰는 바로 그 함수다.
+(처음에 글리프 잉크 폭으로 쟀더니 아무 효과가 없었다. 잉크 폭은 side bearing 과 마지막 advance 를
+빼므로 wrap 의 기준보다 좁다.)
+
+**넓힌 뒤 다시 잰다.** `widen()` 이 폭을 바꾼 직후 같은 요소를 다시 `analyse` 해서
+`ratio_after` / `wrap_changed_after` / `resolved` 를 `wrap_fix.json` 에 남긴다. 해결 안 된 게 있으면
+콘솔에 `[wrap] N element(s) still wrapping after widening` 이 찍힌다. 가정하지 않고 확인한다 —
+잉크 폭으로 재던 시절에는 이 확인이 없어서 아무도 눈치채지 못했다.
+
+**모델 예측은 보존된다.**
+
+| | 값 |
+|---|---|
+| `cand_*.txt` | 모델 원문 — **위젠 전** |
+| predictor 대화 history (`session.accept`) | 모델 원문 — **위젠 전** |
+| 렌더 · `accepted.txt` · 다음 turn 의 캔버스 | **위젠 후** |
+
+즉 모델은 자기가 실제로 말한 것을 보고 다음 turn 을 이어가고, 화면과 judge 는 교정된 것을 본다.
+
 - 후보를 **렌더하기 전**에 적용되므로 judge 는 교정된 그림을 비교한다
-- 넓히기만 하고 좁히거나 옮기지 않으며, 캔버스를 넘으면 거기서 멈추고 기록한다
-- 바뀐 내용은 `turn_NN/wrap_fix.json` 에 남는다. `cand_*.txt` 는 **모델 원문**이라 위젠 전 값이고,
-  위젠된 값은 렌더와 `accepted.txt` 에 있다
+- 넓히기만 하고 좁히거나 옮기지 않으며, 캔버스를 넘으면 거기서 멈추고 `capped_at_canvas` 로 기록한다
 
 실측 (test 12개 디자인, 같은 체크포인트로 on/off 각각 실행):
 

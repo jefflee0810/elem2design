@@ -198,8 +198,18 @@ def widen(candidate, target_ids, record, *, threshold: float = DEFAULT_THRESHOLD
             capped = True
         if want <= el["width"]:
             continue
-        changes.append({**info, "new_width": want, "capped_at_canvas": capped})
         el["width"] = want
+        # Verify rather than assume: widening is only correct if the wrap it was meant to stop is
+        # actually gone. `needed_width` and `wrap_to_box` measure the same way, so this should
+        # always hold -- it did not when the width came from ink bounds instead, and nothing in
+        # the pipeline would have noticed.
+        after = analyse(el, text, threshold)
+        changes.append({
+            **info, "new_width": want, "capped_at_canvas": capped,
+            "ratio_after": after["ratio"] if after else None,
+            "wrap_changed_after": after["wrap_changed_lines"] if after else None,
+            "resolved": bool(after and not after["flagged"]),
+        })
     if changes:
         candidate.rebuild()
     return changes
