@@ -14,6 +14,13 @@ which is 256:1. So the aspect fix has to come after the resize.
 
 Padding rather than stretching: a hairline rule padded into a taller frame is still a hairline,
 where a stretch to the same frame would show the judge a thick bar that is not in the design.
+
+The other half of this is alpha. Crello element assets are RGBA and mostly transparent -- 142 of
+188 sampled carry transparency. `qwen_vl_utils.to_rgb`, which is what the planner and predictor go
+through, composites them onto WHITE; a plain `.convert("RGB")` drops the alpha channel and keeps
+whatever RGB sat underneath, which is usually black. Measured on those assets, 135 of 188 came out
+different, several on every pixel: the judge was looking at black silhouettes of elements the
+predictor saw properly. So this flattens the same way `to_rgb` does.
 """
 from __future__ import annotations
 
@@ -24,6 +31,17 @@ import math
 # The processor's hard limit is 200. Half of it leaves room for whatever resizing happens
 # server-side without landing back on the error.
 ASPECT_LIMIT = 100
+
+
+def to_rgb(img):
+    """Flatten onto white, exactly as `qwen_vl_utils.to_rgb` does for the other two models."""
+    from PIL import Image
+
+    if img.mode != "RGBA":
+        return img.convert("RGB")
+    white = Image.new("RGB", img.size, (255, 255, 255))
+    white.paste(img, mask=img.split()[3])
+    return white
 
 
 def fit_aspect(img, limit: int = ASPECT_LIMIT):
@@ -43,7 +61,7 @@ def data_url(path: str, max_side: int = 768) -> str:
     """A PNG data URL the vision server will accept, downscaled and un-slivered."""
     from PIL import Image
 
-    img = Image.open(path).convert("RGB")
+    img = to_rgb(Image.open(path))
     if max(img.size) > max_side:
         s = max_side / max(img.size)
         img = img.resize((max(1, int(img.width * s)), max(1, int(img.height * s))))
