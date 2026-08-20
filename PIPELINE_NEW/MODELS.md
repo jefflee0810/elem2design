@@ -200,3 +200,39 @@ weights 옆에 `alpha_bg.txt` 를 남기고, `predictor_session.load_predictor` 
 
 **judge 는 별개다.** zero-shot 이라 학습 제약이 없어서 언제나 체크보드를 쓴다
 (`common/vision_image.py`, `JUDGE_ALPHA_BG` 로 변경 가능).
+
+## 학습 스크립트 (`~/Qwen-VL-Series-Finetune/scripts/`)
+
+세 역할이 같은 저장소·같은 환경(`jaeho_qwen`)에서 돌고, 전부 `ALPHA_BG=checker` 다.
+
+| 역할 | 스크립트 | 데이터 | 형태 |
+|---|---|---|---|
+| predictor | `finetune_lora_predictor.sh` | `predictor_train_IG_order_pixel_sorted_h.json` | deepspeed zero2, bs2×ga8×4 = 64, 50ep |
+| planner | `finetune_lora_planner.sh` | `planner_train.json` | deepspeed zero3, bs3×ga3×4 = 36, 6ep |
+| retrieval agent | `finetune_lora_retrieval_agent.sh` | `retrieval_train_px.json` | torchrun, bs1×ga8×4 = 32, 5ep |
+
+뒤 둘은 POSTERGEN 쪽 `finetune_planner_w_retrieve_lora.sh` / `finetune_retrieval_agent_lora.sh`
+에서 옮겨온 것이다. **학습 형태(배치·에폭·freeze·이미지 해상도 범위)는 그대로**이고, 바뀐 것은
+wandb 설정(predictor 스크립트 기준: `WANDB_PROJECT=elem2design`, entity 는 로그인 기본값)과
+출력 경로다.
+
+retrieval agent 는 두 군데가 다르다:
+
+- **pixel 데이터(`retrieval_train_px.json`)로 학습**한다. `pos_0..pos_223` 이 없으므로 등록할
+  새 vocabulary 도 없고, 따라서 `--new_tokens_file` 이 빠졌다 (이 저장소에는 구현이 없다).
+  `lm_head` 와 `embed_tokens` 는 LoRA 에서 제외된 채 `freeze_llm True` 로 **동결**된다.
+- 원본이 가리키던 `retrieval_agent_train.json` 은 더 이상 없다. 현재 파일은
+  `retrieval_train.json`(pos 토큰) 과 `retrieval_train_px.json`(pixel) 이다.
+
+### 출력 경로
+
+```
+/mnt/storage/jaeho/Trained_models/
+  predictor/       Qwen3-VL-8B-Instruct_PIPELINE_NEW_PIXEL_SORTED_H_CHECKER/
+  planner/         Qwen3-VL-8B-Instruct_planner_w_retrieve_6ep_checker/
+  retrieval_agent/ Qwen3-VL-8B-Instruct_retrieval_agent_px_5ep_checker/
+```
+
+각 디렉터리에 `alpha_bg.txt` 가 먼저 찍히고, 추론 쪽이 그걸 읽어 전처리를 스스로 맞춘다.
+흰색으로 학습된 기존 체크포인트는 `Trained_models/Qwen3-VL-8B-Instruct/PIPELINE_NEW_PIXEL_SORTED_H/`
+에 그대로 있다 — 전처리가 다르면 다른 학습이라 섞지 않는다.
