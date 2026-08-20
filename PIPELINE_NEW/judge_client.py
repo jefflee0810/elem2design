@@ -15,8 +15,6 @@ whole design to a flaky HTTP call is far worse than taking the first candidate.
 """
 from __future__ import annotations
 
-import base64
-import io
 import os
 import sys
 
@@ -47,15 +45,9 @@ def _image_tokens(side: int = 0) -> int:
 
 
 def _data_url(path: str) -> str:
-    from PIL import Image
+    from common.vision_image import data_url
 
-    img = Image.open(path).convert("RGB")
-    if max(img.size) > MAX_SIDE:
-        scale = MAX_SIDE / max(img.size)
-        img = img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))))
-    buf = io.BytesIO()
-    img.save(buf, format="PNG", optimize=True)
-    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    return data_url(path, MAX_SIDE)
 
 
 class JudgeClient:

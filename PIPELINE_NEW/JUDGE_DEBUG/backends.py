@@ -27,15 +27,10 @@ MAX_SIDE = 768          # keeps a 5-candidate request near 1MB and the vision to
 
 
 def data_url(path: str, max_side: int = MAX_SIDE) -> str:
-    from PIL import Image
+    """PNG data URL, downscaled and safe for the vision processor. See common.vision_image."""
+    from common.vision_image import data_url as _impl
 
-    img = Image.open(path).convert("RGB")
-    if max(img.size) > max_side:
-        s = max_side / max(img.size)
-        img = img.resize((max(1, int(img.width * s)), max(1, int(img.height * s))))
-    buf = io.BytesIO()
-    img.save(buf, format="PNG", optimize=True)
-    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    return _impl(path, max_side)
 
 
 def build_parts(text: str, image_paths: list[str], max_side: int = MAX_SIDE) -> list[dict]:
