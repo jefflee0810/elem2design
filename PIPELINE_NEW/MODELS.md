@@ -211,6 +211,20 @@ weights 옆에 `alpha_bg.txt` 를 남기고, `predictor_session.load_predictor` 
 | planner | `finetune_lora_planner.sh` | `planner_train.json` | deepspeed zero3, bs3×ga3×4 = 36, 6ep |
 | retrieval agent | `finetune_lora_retrieval_agent.sh` | `retrieval_train_px.json` | torchrun, bs1×ga8×4 = 32, 5ep |
 
+세 개 모두 2~3 step 스모크로 실제 학습이 도는 것을 확인했다 (GPU 4-7, jaeho_qwen).
+
+| | s/it | 피크 메모리 |
+|---|---|---|
+| retrieval agent | 17 | — |
+| planner | 55 | ~30 GB / 49 GB |
+| predictor | 51 | ~30 GB / 49 GB |
+
+**`VISUAL_POOLING` 기본값이 64로 박혀 있다.** 이건 취향이 아니라 재현이다 —
+`PIPELINE_NEW_PIXEL_SORTED_H` 가 이 값으로 학습됐고 `predictor_session.VISUAL_POOLING` 도 64 를
+읽는다. 끄고 돌리면 서빙 경로와 안 맞는 다른 모델이 나오고, 그전에 OOM 이 난다 (실측: 이미지가
+샘플당 중앙 19 장 / 최대 58 장이라 pooling 없이는 최악 44,544 토큰, 46.9 GB 까지 차서 rank 1 이
+죽는다. pooling 을 켜면 같은 배치가 30 GB, 스텝당 173s → 51s).
+
 뒤 둘은 POSTERGEN 쪽 `finetune_planner_w_retrieve_lora.sh` / `finetune_retrieval_agent_lora.sh`
 에서 옮겨온 것이다. **학습 형태(배치·에폭·freeze·이미지 해상도 범위)는 그대로**이고, 바뀐 것은
 wandb 설정(predictor 스크립트 기준: `WANDB_PROJECT=elem2design`, entity 는 로그인 기본값)과
@@ -232,6 +246,10 @@ retrieval agent 는 두 군데가 다르다:
   planner/         Qwen3-VL-8B-Instruct_planner_w_retrieve_6ep_checker/
   retrieval_agent/ Qwen3-VL-8B-Instruct_retrieval_agent_px_5ep_checker/
 ```
+
+세 스크립트 모두 GPU 기본값이 `4,5,6,7` 이다 (`INCLUDE_GPUS` / `CUDA_VISIBLE_DEVICES` 로 override).
+predictor 는 원래 이 기본값이 없어서, 그냥 실행하면 보이는 GPU 를 전부 잡고 `NUM_DEVICES=4` 로
+계산한 grad accum 때문에 global batch 가 조용히 두 배가 됐다.
 
 각 디렉터리에 `alpha_bg.txt` 가 먼저 찍히고, 추론 쪽이 그걸 읽어 전처리를 스스로 맞춘다.
 흰색으로 학습된 기존 체크포인트는 `Trained_models/Qwen3-VL-8B-Instruct/PIPELINE_NEW_PIXEL_SORTED_H/`
