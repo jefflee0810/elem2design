@@ -55,9 +55,31 @@ def _add_paths():
         sys.path.insert(0, QWEN_SRC)
 
 
+def alpha_bg_of(model_path: str) -> str:
+    """What went behind transparent element pixels when these weights were trained.
+
+    Training writes `alpha_bg.txt` next to the weights; a checkpoint without one predates the
+    setting and saw `qwen_vl_utils.to_rgb`'s white. Reading it from the checkpoint is what keeps a
+    model from being shown pictures it never trained on -- the alternative, an environment variable
+    someone has to remember, fails silently and looks like a worse model.
+    """
+    for d in (model_path, os.path.dirname(os.path.normpath(model_path))):
+        p = os.path.join(d, "alpha_bg.txt")
+        if os.path.exists(p):
+            with open(p, encoding="utf-8") as fh:
+                v = fh.read().strip()
+            if v:
+                return v
+    return "white"
+
+
 def load_predictor(model_path: str = DEFAULT_MODEL, *, visual_pooling: int = VISUAL_POOLING,
                    device: str = "cuda"):
     """(processor, model). Pooling is patched in BEFORE the model is built, as training did."""
+    # before `dataset.data_utils` is imported: it reads ALPHA_BG once, at module level
+    bg = alpha_bg_of(model_path)
+    os.environ["ALPHA_BG"] = bg
+    print(f"[predictor] alpha background: {bg}")
     _add_paths()
     import json
 

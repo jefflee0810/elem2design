@@ -172,3 +172,31 @@ OPENCOLE_WRAP_TEXT=1  OPENCOLE_EXTRA_FONTS=1   (APPLY_OPACITY 은 unset)
 예측에는 그 필드가 없어서 예전에 `render()` 전체가 `KeyError('opacity')` 로 죽었고, 파이프라인은
 **"성공"이라 보고하면서 순백 이미지를 냈다.** `crello.util.convert_for_renderer` 가 1.0 을 채우도록
 고쳐 두었으므로 이제는 켜도 죽지 않지만, 예측에 적용할 opacity 자체가 없어 효과도 없다.
+
+## 투명 element 배경 (`ALPHA_BG`)
+
+crello element asset 은 RGBA 이고 대부분 투명 영역이 있다. `qwen_vl_utils.to_rgb` 는 이걸 **흰색**에
+합성하는데, 아트워크도 흰색이면 그대로 사라진다 — 실측으로 투명 asset 168 개 중 **근백 아트워크가
+75 개** (근흑은 15 개), 그중 몇 개는 95% 투명에 100% 흰색이라 흰 배경에서는 빈 사각형이 된다. 모델이
+"흰 로고" 와 "빠진 element" 를 구분할 수 없다.
+
+`ALPHA_BG=checker` 는 GIMP 기본 mid-tone 투명 체크보드(`#999999` + `#666666`)에 합성한다. 흔한
+보드 중 **양 극단에 대칭인 유일한 값**이다 (흰 아트워크 대비 102, 검은 아트워크 대비 102 — 밝은
+`#FFF+#CCC` 은 흰 아트워크 대비가 0).
+
+| | 값 | 어디서 |
+|---|---|---|
+| 기본 | `white` | `to_rgb` 와 동일. checkpoint-2556 까지 전부 이걸로 학습됨 |
+| 새 학습 | `checker` | `scripts/finetune_lora_predictor.sh` 가 export |
+
+**체크포인트와 반드시 짝이 맞아야 한다.** 한쪽으로 학습하고 다른 쪽으로 추론하면 학습 때 본 적 없는
+그림을 주는 것이고, 증상은 그냥 "모델이 나빠 보임"이라 알아채기 어렵다. 그래서 학습 스크립트가
+weights 옆에 `alpha_bg.txt` 를 남기고, `predictor_session.load_predictor` 와
+`planner_server.load_planner` 가 그걸 읽어 `ALPHA_BG` 를 스스로 맞춘다 (파일이 없으면 `white`).
+로드할 때 `[predictor] alpha background: ...` 로 찍힌다.
+
+체크보드 학습은 `PIPELINE_NEW_PIXEL_SORTED_H_CHECKER` 로 나간다 — 전처리가 다르면 다른 학습이고,
+같은 디렉터리에 섞으면 `alpha_bg.txt` 가 옛 체크포인트에 대해 거짓말을 하게 된다.
+
+**judge 는 별개다.** zero-shot 이라 학습 제약이 없어서 언제나 체크보드를 쓴다
+(`common/vision_image.py`, `JUDGE_ALPHA_BG` 로 변경 가능).

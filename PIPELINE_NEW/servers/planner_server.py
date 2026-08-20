@@ -32,7 +32,30 @@ _STATE: dict = {}
 _LOCK = threading.Lock()
 
 
+def alpha_bg_of(model_path: str) -> str:
+    """What went behind transparent element pixels when these weights were trained.
+
+    Training stamps `alpha_bg.txt` next to the weights; a checkpoint without one predates the
+    setting and saw `qwen_vl_utils.to_rgb`'s white. The planner reads the same stamp as the
+    predictor because both go through `dataset.data_utils.get_image_info`, and a model shown a
+    background it never trained on just looks like a worse model.
+    """
+    for d in (model_path, os.path.dirname(os.path.normpath(model_path))):
+        q = os.path.join(d, "alpha_bg.txt")
+        if os.path.exists(q):
+            with open(q, encoding="utf-8") as fh:
+                v = fh.read().strip()
+            if v:
+                return v
+    return "white"
+
+
 def load_planner(model_path: str, device: str = "cuda"):
+    # data_utils reads ALPHA_BG once, at import; this has to be set before that happens
+    bg = alpha_bg_of(model_path)
+    os.environ["ALPHA_BG"] = bg
+    print(f"[planner] alpha background: {bg}")
+
     import torch
     from peft import PeftModel
     from transformers import AutoConfig, AutoProcessor
