@@ -50,6 +50,23 @@ main{padding:14px 16px 60px}
 .warn{color:#c0392b}
 table{border-collapse:collapse;font-size:12px;margin-top:6px}
 td,th{border-bottom:1px solid var(--line);padding:3px 9px 3px 0;text-align:left}
+.tag{display:inline-block;background:var(--card);border:1px solid var(--line);border-radius:4px;
+ padding:1px 7px;margin:0 5px 5px 0;font-size:11px;color:var(--muted)}
+.plan{white-space:pre-wrap;background:var(--card);border:1px solid var(--line);border-radius:6px;
+ padding:8px 10px;margin:8px 0;font-size:12px}
+.cands{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(200px,1fr))}
+.cand{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px}
+.cand.chosen{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.cand img{width:100%;height:auto;border-radius:4px;background:#fff}
+.cand pre{white-space:pre-wrap;word-break:break-all;font-size:10px;color:var(--muted);
+ max-height:150px;overflow:auto;margin:5px 0 0}
+.ok{color:#3c8}
+.els{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.els img{height:44px;width:auto;border:1px solid var(--line);border-radius:3px;background:#fff}
+.els .txt{font-size:11px;border:1px solid var(--line);border-radius:3px;padding:3px 6px;
+ max-width:220px;color:var(--muted)}
+a.turnlink{text-decoration:none;color:inherit;display:block}
+a.turnlink:hover img{outline:2px solid var(--accent)}
 """
 
 
@@ -87,6 +104,15 @@ class Compare:
 
     def summary(self, run, did):
         return run.summary.get(run.design_id(did), {})
+
+    def canvas_before(self, run, did, t):
+        """The canvas this turn started from -- the previous turn's committed one."""
+        ts = [n for n, _p in self.turn_pngs(run, did)]
+        if t in ts:
+            i = ts.index(t)
+            if i:
+                return os.path.join(run.root, did, ts[i - 1], "canvas.png")
+        return None
 
 
 def img(path, width=340):
@@ -164,7 +190,10 @@ def design_html(cmp: Compare, did: str) -> bytes:
                     if os.path.exists(plan):
                         tp = (json.load(open(plan)).get("turn_plan") or {})
                         role = f"{tp.get('role', '')} {tp.get('elements', '')}"
-                    cells.append(f"<div class='cell'>{img(p, 300)}"
+                    href = (f"/turn?r={cmp.runs.index(run)}&d={urllib.parse.quote(did)}"
+                            f"&t={name}")
+                    cells.append(f"<div class='cell'><a class='turnlink' href='{href}'>"
+                                 f"{img(p, 300)}</a>"
                                  f"<div class='cap'>{esc(role)}</div></div>")
                 else:
                     cells.append("<div class='cell muted'>—</div>")
@@ -179,6 +208,94 @@ def design_html(cmp: Compare, did: str) -> bytes:
     body.append(f"<table><tr><th>setting</th><th>turns</th><th>assigned</th>"
                 f"<th>fallbacks</th><th>time</th></tr>{rows}</table>")
     return page(head, "".join(body))
+
+
+def turn_html(cmp: Compare, i: int, did: str, t: str) -> bytes:
+    """One run's turn, with everything the single-run viewer shows for it.
+
+    The comparison grid answers "where did the settings diverge"; this answers "and what happened
+    in that turn" -- the plan it was given, the candidates the predictor returned, and which one
+    the judge took.
+    """
+    run, label = cmp.runs[i], cmp.labels[i]
+    td = os.path.join(run.root, did, t)
+    plan = SR._load(os.path.join(td, "planner_plan.json"), {})
+    judge = SR._load(os.path.join(td, "judge.json"), {})
+    cmeta = SR._load(os.path.join(td, "cand_meta.json"), {})
+    meta = SR._load(os.path.join(run.root, did, "meta.json"), {})
+    tp = plan.get("turn_plan", {}) or {}
+
+    back = (f"<a class='muted' href='/design?d={urllib.parse.quote(did)}'>← {esc(did)}</a>")
+    head = f"<h1>{esc(t)} · {esc(label)}</h1>{back}"
+
+    out = [f"<div><span class='tag'>group {tp.get('group_id', '?')}</span>"
+           f"<span class='tag'>{esc(tp.get('role', '?'))}</span>"
+           f"<span class='tag'>elements {tp.get('elements')}</span>"
+           f"<span class='tag'>judge: {esc(judge.get('mode'))} → cand {judge.get('chosen')}</span>"
+           + (f"<span class='tag'>repairs {esc(plan.get('repairs'))}</span>"
+              if plan.get("repairs") else "")
+           + ("<span class='tag' style='color:#c0392b'>PLANNER FALLBACK</span>"
+              if plan.get("forced") else "") + "</div>"]
+
+    # what this turn is placing: artwork for image elements, the string for text ones
+    paths = meta.get("asset_paths") or []
+    texts = meta.get("render_text") or []
+    els = []
+    for idx in (tp.get("elements") or []):
+        txt = texts[idx] if idx < len(texts) else ""
+        if txt:
+            els.append(f"<div class='txt'>{idx}: {esc(txt[:60])}</div>")
+        elif idx < len(paths) and paths[idx] and os.path.exists(paths[idx]):
+            els.append(f"{img(paths[idx], 120)}")
+    if els:
+        out.append(f"<div class='els'>{''.join(els)}</div>")
+
+    out.append(f"<div class='plan'><b>layout_instruction</b>\n"
+               f"{esc(tp.get('layout_instruction', ''))}</div>")
+    r = tp.get("rationale") or {}
+    if any(r.values()):
+        out.append("<div class='plan muted'>"
+                   + "\n".join(f"{k}: {esc(v)}" for k, v in r.items() if v) + "</div>")
+
+    prev = os.path.join(run.root, did, t, "canvas.png")
+    before = cmp.canvas_before(run, did, t)
+    shots = []
+    if before:
+        shots.append(f"<div class='cand'><div>이전 캔버스</div>{img(before, 260)}</div>")
+    if os.path.exists(prev):
+        shots.append(f"<div class='cand chosen'><div>이 turn 확정</div>{img(prev, 260)}</div>")
+    if shots:
+        out.append(f"<div class='cands'>{''.join(shots)}</div>")
+
+    cands, k = [], 0
+    while os.path.exists(os.path.join(td, f"cand_{k}.png")):
+        cm = (cmeta.get("candidates") or [])
+        cm = cm[k] if k < len(cm) else {}
+        chosen = judge.get("chosen") == k
+        raw = SR._read(os.path.join(td, f"cand_{k}.txt"))[:500]
+        cands.append(
+            f"<div class='{'cand chosen' if chosen else 'cand'}'>"
+            f"<div>cand {k}{' <span class=ok>← 선택</span>' if chosen else ''}</div>"
+            f"{img(os.path.join(td, f'cand_{k}.png'), 260)}"
+            f"<div class='muted' style='font-size:11px'>coverage {cm.get('coverage', '?')}"
+            + (f" · filled {cm.get('filled')}" if cm.get("filled") else "")
+            + (f" · clamped {len(cm.get('clamped', []))}" if cm.get("clamped") else "")
+            + f"</div><pre>{esc(raw)}</pre></div>")
+        k += 1
+    if cands:
+        out.append(f"<h2 class='muted'>후보 {len(cands)}개</h2>"
+                   f"<div class='cands'>{''.join(cands)}</div>")
+
+    jraw = SR._read(os.path.join(td, "judge_raw.txt"))
+    if jraw.strip():
+        out.append(f"<div class='plan muted'><b>judge</b>\n{esc(jraw[:1200])}</div>")
+
+    # the same turn under the other settings, one click away
+    others = " ".join(
+        f"<a class='tag' href='/turn?r={j}&d={urllib.parse.quote(did)}&t={t}'>{esc(l)}</a>"
+        for j, l in enumerate(cmp.labels) if j != i)
+    out.append(f"<h2 class='muted'>같은 turn, 다른 설정</h2><div>{others}</div>")
+    return page(head, "".join(out))
 
 
 def page(header: str, body: str) -> bytes:
@@ -211,6 +328,16 @@ def make_handler(cmp: Compare):
                 if did not in cmp.ids:
                     return self._send(404, "text/plain", b"unknown design")
                 return self._send(200, "text/html; charset=utf-8", design_html(cmp, did))
+            if u.path == "/turn":
+                did = (q.get("d") or [""])[0]
+                t = (q.get("t") or [""])[0]
+                try:
+                    i = int((q.get("r") or ["0"])[0])
+                except ValueError:
+                    i = -1
+                if did not in cmp.ids or not (0 <= i < len(cmp.runs)):
+                    return self._send(404, "text/plain", b"unknown turn")
+                return self._send(200, "text/html; charset=utf-8", turn_html(cmp, i, did, t))
             if u.path == "/img":
                 p = (q.get("p") or [""])[0]
                 w = int((q.get("w") or ["340"])[0])
