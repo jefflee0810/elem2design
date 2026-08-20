@@ -243,8 +243,6 @@ def run_case(case, template, backend, out_dir, *, order_mode=None, do_render=Tru
 
     # The predictor keeps its own numbering -- `order` as a rank within the group is what the
     # checkpoint was trained to read and write.
-    pred_chunks = ([zorder.renumber(c, zresult["group_order"]) for c in prev_chunks] if moves
-                   else prev_chunks)
     pred_text = zorder.renumber(edited_text, zresult["group_order"]) if moves else edited_text
 
     rendered = None
@@ -295,9 +293,7 @@ def run_case(case, template, backend, out_dir, *, order_mode=None, do_render=Tru
         row["retry"] = retry_runner.run(case, instruction, n=retry_n,
                                         temperature=retry_temperature,
                                         out_dir=os.path.join(cdir, "retry"),
-                                        order_mode=order_mode,
-                                        history=pred_chunks if moves else None,
-                                        history_render=shown_chunks[:-1] if moves else None)
+                                        order_mode=order_mode)
     with open(os.path.join(cdir, "decision.json"), "w", encoding="utf-8") as fh:
         json.dump({**row, "raw": raw, "edits": decision["edits"]}, fh, ensure_ascii=False, indent=2)
     if pred_text.strip() != base_text.strip():

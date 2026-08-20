@@ -210,8 +210,12 @@ predictor 가 읽는 group rank 가 그 이동을 담지 못하므로 `zorder.un
 `{element: {asked, got}}` 로 남기고 브라우저에 회색 주석으로 띄운다.
 
 order edit 은 **이전 turn 에 놓인 element 에도** 걸 수 있다 (프롬프트가 그렇게 허용한다). 그 경우
-이전 turn 들의 group order 도 다시 매겨져서, `retry_with_feedback` 이 predictor 를 다시 부를 때
-디스크의 `accepted.txt` 가 아니라 **다시 매긴 대화**로 재생한다.
+이전 turn 들의 group order 까지 다시 매겨진다.
+
+`edit` 과 `retry_with_feedback` 은 프롬프트 06 에서 배타적인 action 이고 `parse_response` 가 retry
+일 때 edits 를 비우기 때문에, **order 를 고치면서 동시에 predictor 를 다시 돌리는 경우는 없다.**
+retry 는 언제나 그 실행의 `accepted.txt` / `canvas.png` 를 그대로 재생한다. 둘을 같이 내는 프롬프트를
+쓰게 되면 재생할 대화와 canvas 를 다시 만들어 주는 코드가 그때 필요해진다.
 
 ### `retry_with_feedback` — predictor 를 실제로 다시 돌린다
 
@@ -235,7 +239,7 @@ predictor 를 다시 돌린다.
 python PIPELINE_NEW/JUDGE_DEBUG/serve_judge_debug.py --retry-gpu 5
 ```
 
-**predictor 가 받는 것은 처음과 똑같다** (order edit 이 걸리면 다시 매긴 order 만 반영된다)**.** 앞 turn 들은 그 실행의 `accepted.txt` / `canvas.png` 로
+**predictor 가 받는 것은 처음과 똑같다.** 앞 turn 들은 그 실행의 `accepted.txt` / `canvas.png` 로
 재생되므로 대화도 이미지도 동일하고, 이번 turn 의 `layout_instruction` 한 줄만 다르다. 그래야 결과가
 달라졌을 때 그게 instruction 때문이라고 말할 수 있다. (검증: 재구성한 프롬프트를 원래
 `predictor_prompt.txt` 와 비교하면 instruction 을 되돌려 놓았을 때 **완전히 일치**하고, 원래 예측을
