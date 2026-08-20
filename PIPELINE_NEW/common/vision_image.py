@@ -30,9 +30,9 @@ The judge is prompted zero-shot and has no such constraint, and white costs it r
 52 of 181 transparent assets are at least 70% white artwork, several of them 100% white over 95%
 transparency, and on a white ground those elements are simply not there. The judge cannot tell a
 missing element from a white logo. So it gets a checkerboard instead -- the convention every image
-tool uses for transparency, which keeps both white and dark artwork legible. The cells are sized
-from the source so that after the downscale they land near 32px, well above the 16px patch, rather
-than aliasing into flat grey.
+tool uses for transparency, which keeps both white and dark artwork legible. See CHECKER for why
+the mid-tone board rather than the light one. The cells are sized from the source so that after the
+downscale they land near 32px, well above the 16px patch, rather than aliasing into flat grey.
 """
 from __future__ import annotations
 
@@ -44,9 +44,13 @@ import math
 # server-side without landing back on the error.
 ASPECT_LIMIT = 100
 
-# Light enough not to compete with the artwork, separated enough to read as a pattern rather than
-# as flat grey once the image is downscaled.
-CHECKER = ((235, 235, 235), (198, 198, 198))
+# GIMP's default "mid-tone checks". The light boards every other tool defaults to (#FFF+#CCC in
+# Photoshop Light, Figma and most web CSS) are the wrong choice here: crello assets skew white --
+# 75 of 168 transparent ones are near-white artwork against 15 near-black -- and white artwork on a
+# white square has zero contrast. Measured worst-case contrast across those assets: #FFF+#CCC and a
+# dimmed variant both land at a median of 20 with ~100 assets below the visibility threshold, this
+# pair at 70 with 49, and it is the only option symmetric between the extremes (102 either way).
+CHECKER = ((153, 153, 153), (102, 102, 102))
 CHECKER_CELLS = 24          # across the long side, so a 768px render gets ~32px cells
 
 
