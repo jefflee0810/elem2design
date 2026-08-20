@@ -116,6 +116,23 @@ def references_from_predictor_json(path: str) -> dict[str, list[str]]:
     return out
 
 
+def _curated_path(split: str) -> str:
+    """The curated file, whichever of the two names is on disk.
+
+    The height-fixed rebuild replaced `<split>_curated_final.json` with `..._final_h.json` in
+    POSTERGEN's data directory. Only the conversation text differs -- the id, canvas size,
+    `render_image` and `render_text` this function's caller reads are identical across all 2375
+    test designs (verified), so either file gives the same records and a run does not become
+    incomparable by picking the other one.
+    """
+    for name in (f"{split}_curated_final.json", f"{split}_curated_final_h.json"):
+        p = os.path.join(CURATED_DIR, name)
+        if os.path.exists(p):
+            return p
+    raise FileNotFoundError(
+        f"no {split}_curated_final[_h].json in {CURATED_DIR}")
+
+
 def load_records(
     split: str,
     ids: list[str] | None = None,
@@ -123,7 +140,7 @@ def load_records(
     intention_map: dict[str, str] | None = None,
     reference_json: str | None = None,
 ) -> dict[str, DesignRecord]:
-    curated = json.load(open(os.path.join(CURATED_DIR, f"{split}_curated_final.json")))
+    curated = json.load(open(_curated_path(split)))
     refs = {
         r["design_id"]: r["references"]
         for r in json.load(open(os.path.join(REFERENCE_DIR, split, f"reference_inf_{split}.json")))
