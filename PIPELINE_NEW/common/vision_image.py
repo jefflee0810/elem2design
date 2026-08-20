@@ -15,12 +15,24 @@ which is 256:1. So the aspect fix has to come after the resize.
 Padding rather than stretching: a hairline rule padded into a taller frame is still a hairline,
 where a stretch to the same frame would show the judge a thick bar that is not in the design.
 
-The other half of this is alpha. Crello element assets are RGBA and mostly transparent -- 142 of
-188 sampled carry transparency. `qwen_vl_utils.to_rgb`, which is what the planner and predictor go
-through, composites them onto WHITE; a plain `.convert("RGB")` drops the alpha channel and keeps
-whatever RGB sat underneath, which is usually black. Measured on those assets, 135 of 188 came out
-different, several on every pixel: the judge was looking at black silhouettes of elements the
-predictor saw properly. So this flattens the same way `to_rgb` does.
+The other half of this is alpha. Crello element assets are RGBA and mostly transparent. A plain
+`.convert("RGB")` drops the alpha channel and keeps whatever RGB sat underneath -- measured across
+the run, that is pure black in 9619 of 9621 sampled pixels, so the judge was being shown black
+silhouettes.
+
+WHAT TO PUT BEHIND THE ARTWORK
+
+The planner and predictor have no choice: they were trained through `qwen_vl_utils.to_rgb`, which
+composites onto WHITE, so that is what they must keep receiving. `to_rgb` here reproduces it
+exactly, for those paths and for anything comparing against them.
+
+The judge is prompted zero-shot and has no such constraint, and white costs it real information:
+52 of 181 transparent assets are at least 70% white artwork, several of them 100% white over 95%
+transparency, and on a white ground those elements are simply not there. The judge cannot tell a
+missing element from a white logo. So it gets a checkerboard instead -- the convention every image
+tool uses for transparency, which keeps both white and dark artwork legible. The cells are sized
+from the source so that after the downscale they land near 32px, well above the 16px patch, rather
+than aliasing into flat grey.
 """
 from __future__ import annotations
 
@@ -32,6 +44,11 @@ import math
 # server-side without landing back on the error.
 ASPECT_LIMIT = 100
 
+# Light enough not to compete with the artwork, separated enough to read as a pattern rather than
+# as flat grey once the image is downscaled.
+CHECKER = ((235, 235, 235), (198, 198, 198))
+CHECKER_CELLS = 24          # across the long side, so a 768px render gets ~32px cells
+
 
 def to_rgb(img):
     """Flatten onto white, exactly as `qwen_vl_utils.to_rgb` does for the other two models."""
@@ -42,6 +59,35 @@ def to_rgb(img):
     white = Image.new("RGB", img.size, (255, 255, 255))
     white.paste(img, mask=img.split()[3])
     return white
+
+
+def checkerboard(size, cells: int = CHECKER_CELLS):
+    """A transparency checkerboard, `cells` squares across the long side."""
+    from PIL import Image, ImageDraw
+
+    w, h = size
+    step = max(4, max(w, h) // max(1, cells))
+    board = Image.new("RGB", size, CHECKER[0])
+    d = ImageDraw.Draw(board)
+    for y in range(0, h, step):
+        for x in range(0, w, step):
+            if (x // step + y // step) % 2:
+                d.rectangle([x, y, x + step - 1, y + step - 1], fill=CHECKER[1])
+    return board
+
+
+def flatten(img, background: str = "checker"):
+    """RGBA onto a visible ground. `background` is "white", "checker", or a PIL colour."""
+    from PIL import Image
+
+    if img.mode != "RGBA":
+        return img.convert("RGB")
+    if background == "white":
+        return to_rgb(img)
+    ground = (checkerboard(img.size) if background == "checker"
+              else Image.new("RGB", img.size, background))
+    ground.paste(img, mask=img.split()[3])
+    return ground
 
 
 def fit_aspect(img, limit: int = ASPECT_LIMIT):
@@ -57,11 +103,18 @@ def fit_aspect(img, limit: int = ASPECT_LIMIT):
     return canvas
 
 
-def data_url(path: str, max_side: int = 768) -> str:
-    """A PNG data URL the vision server will accept, downscaled and un-slivered."""
+def data_url(path: str, max_side: int = 768, background: str | None = None) -> str:
+    """A PNG data URL the vision server will accept, downscaled and un-slivered.
+
+    `background` overrides what goes behind transparent pixels; the default comes from
+    $JUDGE_ALPHA_BG so a run can be repeated under either without a code change.
+    """
+    import os
+
     from PIL import Image
 
-    img = to_rgb(Image.open(path))
+    background = background or os.environ.get("JUDGE_ALPHA_BG", "checker")
+    img = flatten(Image.open(path), background)
     if max(img.size) > max_side:
         s = max_side / max(img.size)
         img = img.resize((max(1, int(img.width * s)), max(1, int(img.height * s))))
