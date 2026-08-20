@@ -65,7 +65,7 @@ td,th{border-bottom:1px solid var(--line);padding:3px 9px 3px 0;text-align:left}
 .els img{height:44px;width:auto;border:1px solid var(--line);border-radius:3px;background:#fff}
 .els .txt{font-size:11px;border:1px solid var(--line);border-radius:3px;padding:3px 6px;
  max-width:220px;color:var(--muted)}
-a.turnlink{text-decoration:none;color:inherit;display:block}
+a.turnlink{text-decoration:none;color:inherit;display:block;cursor:pointer}
 a.turnlink:hover img{outline:2px solid var(--accent)}
 """
 
@@ -127,9 +127,10 @@ def index_html(cmp: Compare, start: int, count: int) -> bytes:
             f"<div class='cell muted'><b>GT</b></div>{heads}</div>"]
 
     for did in cmp.ids[start:start + count]:
-        cells = [f"<div class='cell'>{img(cmp.runs[0].gt_path(did))}"
-                 f"<div class='cap'><a class='id' href='/design?d={urllib.parse.quote(did)}'>"
-                 f"{esc(did)}</a></div></div>"]
+        href = f"/design?d={urllib.parse.quote(did)}"
+        cells = [f"<div class='cell'><a class='turnlink' href='{href}'>"
+                 f"{img(cmp.runs[0].gt_path(did))}</a>"
+                 f"<div class='cap'><a class='id' href='{href}'>{esc(did)}</a></div></div>"]
         for run, label in zip(cmp.runs, cmp.labels):
             p = cmp.final(run, did)
             s = cmp.summary(run, did)
@@ -137,7 +138,8 @@ def index_html(cmp: Compare, start: int, count: int) -> bytes:
             note = f"{s.get('turns', '?')} turns"
             if miss:
                 note += f" · <span class='warn'>{miss} missing</span>"
-            cells.append(f"<div class='cell'>{img(p) if p else '<div class=muted>no final</div>'}"
+            shot = img(p) if p else "<div class='muted'>no final</div>"
+            cells.append(f"<div class='cell'><a class='turnlink' href='{href}'>{shot}</a>"
                          f"<div class='cap'><span>{note}</span>"
                          f"<span>{s.get('seconds', 0):.0f}s</span></div></div>")
         rows.append(f"<div class='row' style='--cols:{cols}'>{''.join(cells)}</div>")
@@ -169,11 +171,16 @@ def design_html(cmp: Compare, did: str) -> bytes:
     body = [f"<div class='row' style='--cols:{cols}'>"
             f"<div class='cell'>{img(cmp.runs[0].gt_path(did), 420)}"
             f"<div class='cap'>GT</div></div>"]
-    for run, label in zip(cmp.runs, cmp.labels):
+    for i, (run, label) in enumerate(zip(cmp.runs, cmp.labels)):
         p = cmp.final(run, did)
-        body.append(f"<div class='cell'>{img(p, 420) if p else ''}"
-                    f"<div class='cap'>{esc(label)}</div></div>")
+        ts = cmp.turn_pngs(run, did)
+        shot = img(p, 420) if p else ""
+        if ts:                       # the final came from the last turn; open it
+            shot = (f"<a class='turnlink' href='/turn?r={i}&d={urllib.parse.quote(did)}"
+                    f"&t={ts[-1][0]}'>{shot}</a>")
+        body.append(f"<div class='cell'>{shot}<div class='cap'>{esc(label)}</div></div>")
     body.append("</div>")
+    body.append("<div class='muted'>이미지를 클릭하면 그 설정의 turn 상세로 갑니다.</div>")
 
     # per-turn, one row per turn so the divergence point is visible
     depth = max(len(cmp.turn_pngs(r, did)) for r in cmp.runs)
