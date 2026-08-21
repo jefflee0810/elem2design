@@ -66,6 +66,9 @@ td,th{border-bottom:1px solid var(--line);padding:3px 9px 3px 0;text-align:left}
 .els .txt{font-size:11px;border:1px solid var(--line);border-radius:3px;padding:3px 6px;
  max-width:220px;color:var(--muted)}
 a.turnlink{text-decoration:none;color:inherit;display:block;cursor:pointer}
+.refs{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 14px}
+.ref{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:5px}
+.ref img{display:block;border-radius:3px;background:#fff}
 .turn{border-top:1px solid var(--line);padding-top:12px;margin-top:20px}
 .turn h2{font-size:14px;margin:0 0 7px}
 a.turnlink:hover img{outline:2px solid var(--accent)}
@@ -107,6 +110,14 @@ class Compare:
     def summary(self, run, did):
         return run.summary.get(run.design_id(did), {})
 
+    def references(self, run, did):
+        """(design id, render) for the Top-5 this run retrieved -- the retrieval ablation's whole
+        point is that these differ between settings, so they are read per run, not once."""
+        meta = SR._load(os.path.join(run.root, did, "meta.json"), {})
+        ids = meta.get("reference_ids") or []
+        paths = meta.get("reference_paths") or []
+        return [(rid, p) for rid, p in zip(ids, paths) if p and os.path.exists(p)]
+
     def canvas_before(self, run, did, t):
         """The canvas this turn started from -- the previous turn's committed one."""
         ts = [n for n, _p in self.turn_pngs(run, did)]
@@ -115,6 +126,18 @@ class Compare:
             if i:
                 return os.path.join(run.root, did, ts[i - 1], "canvas.png")
         return None
+
+
+def refs_html(cmp: Compare, i: int, did: str, width: int = 150) -> str:
+    """The references one setting was given, in retrieval rank order."""
+    refs = cmp.references(cmp.runs[i], did)
+    if not refs:
+        return "<div class='muted'>references 없음</div>"
+    cells = "".join(
+        f"<div class='ref'>{img(p, width)}"
+        f"<div class='cap'><span>#{k + 1}</span><span class='id'>{esc(rid[:8])}</span></div></div>"
+        for k, (rid, p) in enumerate(refs))
+    return f"<div class='refs'>{cells}</div>"
 
 
 def img(path, width=340):
@@ -186,6 +209,21 @@ def design_html(cmp: Compare, did: str) -> bytes:
     body.append("</div>")
     body.append("<div class='muted'>final 을 클릭하면 그 설정 전체가, "
                 "아래 turn 을 클릭하면 그 turn 만 열린다.</div>")
+
+    # the retrieval settings differ precisely here, so the sets go side by side under the finals
+    seen: dict[tuple, str] = {}
+    ref_rows = []
+    for i, label in enumerate(cmp.labels):
+        key = tuple(rid for rid, _p in cmp.references(cmp.runs[i], did))
+        same_as = seen.get(key)
+        if same_as:
+            ref_rows.append(f"<div class='muted'><b>{esc(label)}</b> — "
+                            f"{esc(same_as)} 와 동일한 reference</div>")
+            continue
+        seen[key] = label
+        ref_rows.append(f"<div class='muted'><b>{esc(label)}</b></div>"
+                        f"{refs_html(cmp, i, did, 130)}")
+    body.append(f"<h2 class='muted'>retrieval reference Top-5</h2>{''.join(ref_rows)}")
 
     # per-turn, one row per turn so the divergence point is visible
     depth = max(len(cmp.turn_pngs(r, did)) for r in cmp.runs)
@@ -320,7 +358,8 @@ def run_html(cmp: Compare, i: int, did: str) -> bytes:
             f"<div class='cap'>GT</div></div>"
             f"<div class='cell'>{img(final, 420) if final else ''}"
             f"<div class='cap'>final</div></div></div>",
-            f"<div class='muted'>같은 디자인, 다른 설정: {others}</div>"]
+            f"<div class='muted'>같은 디자인, 다른 설정: {others}</div>",
+            f"<h2 class='muted'>이 설정이 받은 reference Top-5</h2>{refs_html(cmp, i, did)}"]
     for t, _p in cmp.turn_pngs(run, did):
         body.append(turn_block(cmp, i, did, t))
     return page(head, "".join(body))
@@ -337,6 +376,8 @@ def turn_html(cmp: Compare, i: int, did: str, t: str) -> bytes:
         f"<a class='tag' href='/turn?r={j}&d={urllib.parse.quote(did)}&t={t}'>{esc(l)}</a>"
         for j, l in enumerate(cmp.labels) if j != i)
     return page(head, turn_block(cmp, i, did, t)
+                + f"<h2 class='muted'>이 설정이 받은 reference Top-5</h2>"
+                + refs_html(cmp, i, did, 130)
                 + f"<h2 class='muted'>같은 turn, 다른 설정</h2><div>{others}</div>")
 
 
